@@ -5,6 +5,16 @@ import { parse, stringify } from 'yaml'
 import type { RimeCandidate } from "@/lib/shared-types";
 import EventEmitter from "events";
 import { listEnabledInstalledSchemas } from "./schemas";
+import {
+    customPhraseFilePath,
+    decodeWordPackManifest,
+    normalizeWordPackSourceText,
+    wordPackConfig,
+    wordPackCodeSeparatorsFromSchemaConfig,
+    wordPackFilePath,
+    wordPacksManifestPath,
+    wordPackTranslatorName,
+} from '@/lib/word-packs';
 
 const kShiftMask = 1 << 0;
 const kControlMask = 1 << 2;
@@ -146,6 +156,54 @@ export class InputController extends EventEmitter {
         }
     }
 
+    async listEnabledWordPackIds(
+        fs: Awaited<ReturnType<typeof getFs>>,
+        schemaId: string,
+        codeSeparators: string
+    ): Promise<string[]> {
+        const manifestPath = wordPacksManifestPath(schemaId);
+        if (await fs.readEntryRaw(manifestPath)) {
+            try {
+                const manifest = decodeWordPackManifest(await fs.readWholeFile(manifestPath));
+                const enabledIds: string[] = [];
+                for (const pack of manifest.packs) {
+                    if (pack.enabled && await fs.readEntryRaw(wordPackFilePath(schemaId, pack.id))) {
+                        await this.normalizeWordPackFile(fs, schemaId, pack.id, codeSeparators);
+                        enabledIds.push(pack.id);
+                    }
+                }
+                return enabledIds;
+            } catch (ex) {
+                console.warn(`Could not read word pack manifest for schema ${schemaId}:`, ex);
+                return [];
+            }
+        }
+
+        // Legacy single-pack install path used before word packs had separate metadata.
+        if (await fs.readEntryRaw(customPhraseFilePath(schemaId))) {
+            await this.normalizeWordPackFile(fs, schemaId, 'custom_phrase', codeSeparators);
+            return ['custom_phrase'];
+        }
+        return [];
+    }
+
+    async normalizeWordPackFile(
+        fs: Awaited<ReturnType<typeof getFs>>,
+        schemaId: string,
+        packId: string,
+        codeSeparators: string
+    ): Promise<void> {
+        const path = wordPackFilePath(schemaId, packId);
+        const buffer = await fs.readWholeFile(path);
+        const normalized = normalizeWordPackSourceText(
+            new TextDecoder().decode(buffer),
+            { codeSeparators }
+        );
+        if (normalized.changed) {
+            await fs.writeWholeFile(path, new TextEncoder().encode(normalized.text));
+        }
+    }
+
     async loadRimeConfig(settings: ImeSettings): Promise<string> {
         const fs = await getFs();
         const schemaBasePath = `/root/${settings.schema}`;
@@ -165,6 +223,22 @@ export class InputController extends EventEmitter {
             }
             for (const a of settings.algebraList) {
                 schemaConfig.speller.algebra.push(a);
+            }
+        }
+        const enabledWordPackIds = await this.listEnabledWordPackIds(
+            fs,
+            settings.schema,
+            wordPackCodeSeparatorsFromSchemaConfig(schemaConfig)
+        );
+        if (enabledWordPackIds.length > 0) {
+            if (!schemaConfig.engine) schemaConfig.engine = {};
+            if (!Array.isArray(schemaConfig.engine.translators)) schemaConfig.engine.translators = [];
+            for (const packId of enabledWordPackIds) {
+                const translator = wordPackTranslatorName(packId);
+                if (!schemaConfig.engine.translators.includes(translator)) {
+                    schemaConfig.engine.translators.push(translator);
+                }
+                schemaConfig[packId] = wordPackConfig(packId);
             }
         }
         return stringify(schemaConfig);

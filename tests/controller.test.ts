@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImeSettings } from '../lib/utils';
+import { encodeWordPackManifest } from '../lib/word-packs';
 
 const mocks = vi.hoisted(() => ({
     listEnabledInstalledSchemas: vi.fn(),
     fs: {
-        readEntryRaw: vi.fn(async () => true),
+        readEntryRaw: vi.fn(async (_path: string) => true),
         createDirectory: vi.fn(async () => { }),
-        readWholeFile: vi.fn(async () => new Uint8Array()),
+        readWholeFile: vi.fn(async (_path: string) => new Uint8Array()),
         writeWholeFile: vi.fn(async () => { }),
     },
     getFs: vi.fn(),
@@ -296,5 +297,149 @@ describe('InputController schema switching', () => {
         expect(chromeMock.set).not.toHaveBeenCalled();
         expect(loadRimeConfig).toHaveBeenCalledTimes(1);
         expect(chromeMock.sendMessage).toHaveBeenCalledWith({ rimeStatusChanged: true }, {}, expect.any(Function));
+    });
+});
+
+describe('loadRimeConfig custom_phrase injection', () => {
+    const baseYaml = new TextEncoder().encode('schema_id: aurora\nmenu:\n  page_size: 5\n');
+    const yamlWithTranslators = new TextEncoder().encode(
+        'schema_id: aurora\nengine:\n  translators:\n    - script_translator\n'
+    );
+    const yamlWithExistingCustomPhrase = new TextEncoder().encode(
+        'schema_id: aurora\nengine:\n  translators:\n    - table_translator@custom_phrase\n'
+    );
+
+    beforeEach(() => {
+        mocks.fs.readWholeFile.mockReset();
+        mocks.fs.readEntryRaw.mockReset();
+        mocks.getFs.mockReset();
+        mocks.getFs.mockResolvedValue(mocks.fs);
+        stubChrome(settings());
+    });
+
+    it('does not inject custom_phrase when word pack file is absent', async () => {
+        mocks.fs.readWholeFile.mockResolvedValue(baseYaml);
+        mocks.fs.readEntryRaw.mockResolvedValue(false);
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+        expect(result).not.toContain('custom_phrase');
+        expect(result).not.toContain('table_translator@custom_phrase');
+    });
+
+    it('injects the legacy custom_phrase translator when the old word pack file exists', async () => {
+        mocks.fs.readWholeFile.mockResolvedValue(baseYaml);
+        mocks.fs.readEntryRaw.mockImplementation(async (path: string) =>
+            path === '/root/aurora/user/custom_phrase.txt'
+        );
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+        expect(result).toContain('table_translator@custom_phrase');
+        expect(result).toContain('db_class: stabledb');
+        expect(result).toContain('user_dict: custom_phrase');
+    });
+
+    it('appends translator to existing engine.translators list', async () => {
+        mocks.fs.readWholeFile.mockResolvedValue(yamlWithTranslators);
+        mocks.fs.readEntryRaw.mockImplementation(async (path: string) =>
+            path === '/root/aurora/user/custom_phrase.txt'
+        );
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+        expect(result).toContain('script_translator');
+        expect(result).toContain('table_translator@custom_phrase');
+    });
+
+    it('does not duplicate the translator if already present', async () => {
+        mocks.fs.readWholeFile.mockResolvedValue(yamlWithExistingCustomPhrase);
+        mocks.fs.readEntryRaw.mockImplementation(async (path: string) =>
+            path === '/root/aurora/user/custom_phrase.txt'
+        );
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+        const count = (result.match(/table_translator@custom_phrase/g) ?? []).length;
+        expect(count).toBe(1);
+    });
+
+    it('injects each enabled manifest word pack as a separate translator', async () => {
+        const manifest = encodeWordPackManifest({
+            version: 1,
+            packs: [
+                {
+                    id: 'word_pack_food',
+                    name: 'Food',
+                    entryCount: 2,
+                    enabled: true,
+                    installedAt: 1,
+                    updatedAt: 1,
+                },
+                {
+                    id: 'word_pack_places',
+                    name: 'Places',
+                    entryCount: 3,
+                    enabled: true,
+                    installedAt: 2,
+                    updatedAt: 2,
+                },
+            ],
+        }) as Uint8Array<ArrayBuffer>;
+        mocks.fs.readEntryRaw.mockImplementation(async (path: string) =>
+            [
+                '/root/aurora/user/word-packs.json',
+                '/root/aurora/user/word_pack_food.txt',
+                '/root/aurora/user/word_pack_places.txt',
+            ].includes(path)
+        );
+        mocks.fs.readWholeFile.mockImplementation(async (path: string) =>
+            path === '/root/aurora/user/word-packs.json' ? manifest : baseYaml
+        );
+
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+
+        expect(result).toContain('table_translator@word_pack_food');
+        expect(result).toContain('user_dict: word_pack_food');
+        expect(result).toContain('table_translator@word_pack_places');
+        expect(result).toContain('user_dict: word_pack_places');
+    });
+
+    it('skips disabled manifest word packs', async () => {
+        const manifest = encodeWordPackManifest({
+            version: 1,
+            packs: [
+                {
+                    id: 'word_pack_food',
+                    name: 'Food',
+                    entryCount: 2,
+                    enabled: true,
+                    installedAt: 1,
+                    updatedAt: 1,
+                },
+                {
+                    id: 'word_pack_places',
+                    name: 'Places',
+                    entryCount: 3,
+                    enabled: false,
+                    installedAt: 2,
+                    updatedAt: 2,
+                },
+            ],
+        }) as Uint8Array<ArrayBuffer>;
+        mocks.fs.readEntryRaw.mockImplementation(async (path: string) =>
+            [
+                '/root/aurora/user/word-packs.json',
+                '/root/aurora/user/word_pack_food.txt',
+                '/root/aurora/user/word_pack_places.txt',
+            ].includes(path)
+        );
+        mocks.fs.readWholeFile.mockImplementation(async (path: string) =>
+            path === '/root/aurora/user/word-packs.json' ? manifest : baseYaml
+        );
+
+        const controller = new InputController();
+        const result = await controller.loadRimeConfig(settings());
+
+        expect(result).toContain('table_translator@word_pack_food');
+        expect(result).not.toContain('table_translator@word_pack_places');
+        expect(result).not.toContain('user_dict: word_pack_places');
     });
 });
