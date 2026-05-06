@@ -132,5 +132,32 @@
     },
     "layout_horizontal": {
         "message": "가로 (ChromeOS 에서만 사용 가능, FydeOS 에서는 사용 불가)"
+    },
+    "word_pack_section_title": {
+        "message": "사용자 정의 단어 팩"
+    },
+    "word_pack_hint": {
+        "message": ".txt 또는 .tsv 파일（형식: 단어 TAB 코드 TAB 가중치）을 가져와 현재 스키마에 사용자 정의 단어를 추가합니다."
+    },
+    "word_pack_import_button": {
+        "message": "단어 팩 가져오기"
+    },
+    "word_pack_clear_button": {
+        "message": "지우기"
+    },
+    "word_pack_empty": {
+        "message": "단어 팩 파일에 유효한 항목이 없습니다."
+    },
+    "word_pack_import_error": {
+        "message": "단어 팩 가져오기 오류: "
+    },
+    "word_pack_entry_count": {
+        "message": "$COUNT$ 개 단어 로드됨",
+        "placeholders": {
+            "count": { "content": "$1" }
+        }
+    },
+    "word_pack_large_warning": {
+        "message": "단어 팩이 너무 크면 엔진 시작이 느려질 수 있습니다. 전체 사전은 컴파일된 스키마 가져오기를 사용하세요."
     }
 }

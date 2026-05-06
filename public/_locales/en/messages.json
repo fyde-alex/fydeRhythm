@@ -132,5 +132,32 @@
     },
     "layout_horizontal": {
         "message": "Horizontal (only available for ChromeOS, unavailable for FydeOS)"
+    },
+    "word_pack_section_title": {
+        "message": "Custom Word Pack"
+    },
+    "word_pack_hint": {
+        "message": "Import a .txt or .tsv file (word TAB code TAB weight) to add custom words to the active schema."
+    },
+    "word_pack_import_button": {
+        "message": "Import Word Pack"
+    },
+    "word_pack_clear_button": {
+        "message": "Clear"
+    },
+    "word_pack_empty": {
+        "message": "The word pack file contains no valid entries."
+    },
+    "word_pack_import_error": {
+        "message": "Error importing word pack: "
+    },
+    "word_pack_entry_count": {
+        "message": "$COUNT$ words loaded",
+        "placeholders": {
+            "count": { "content": "$1" }
+        }
+    },
+    "word_pack_large_warning": {
+        "message": "Large word packs may slow engine startup. For full dictionaries, use compiled schema import instead."
     }
 }

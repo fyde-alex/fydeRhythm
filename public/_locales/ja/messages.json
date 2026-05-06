@@ -132,5 +132,32 @@
     },
     "layout_horizontal": {
         "message": "横（ChromeOS でのみ利用可能、FydeOS では利用不可）"
+    },
+    "word_pack_section_title": {
+        "message": "カスタム単語帳"
+    },
+    "word_pack_hint": {
+        "message": ".txt または .tsv ファイル（形式：単語 TAB コード TAB 重み）をインポートして、現在のスキーマにカスタム単語を追加します。"
+    },
+    "word_pack_import_button": {
+        "message": "単語帳をインポート"
+    },
+    "word_pack_clear_button": {
+        "message": "クリア"
+    },
+    "word_pack_empty": {
+        "message": "単語帳ファイルに有効なエントリがありません。"
+    },
+    "word_pack_import_error": {
+        "message": "単語帳のインポート中にエラー："
+    },
+    "word_pack_entry_count": {
+        "message": "$COUNT$ 件の単語を読み込みました",
+        "placeholders": {
+            "count": { "content": "$1" }
+        }
+    },
+    "word_pack_large_warning": {
+        "message": "単語帳が大きすぎるとエンジンの起動が遅くなる場合があります。完全な辞書には、コンパイル済みスキーマのインポートをご利用ください。"
     }
 }

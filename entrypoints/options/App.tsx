@@ -25,11 +25,15 @@ import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import CircularProgress from "@mui/material/CircularProgress";
 import Box from "@mui/material/Box";
+import Chip from "@mui/material/Chip";
+import Tooltip from "@mui/material/Tooltip";
 
 import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import LibraryBooksOutlinedIcon from '@mui/icons-material/LibraryBooksOutlined';
 
 import Animation from "./utils/animation";
 import FileEditorButton from "./fileEditor";
@@ -38,6 +42,22 @@ import { $$, getFs, type ImeSettings, kDefaultSettings } from "@/lib/utils";
 import { detectSchemaInZip, importSchemaFromZip } from "@/lib/import-schema";
 import { getInstalledSchemaIds } from "@/lib/schema-install";
 import { sendMessage } from "@/lib/messaging";
+import {
+    createWordPackId,
+    customPhraseFilePath,
+    decodeWordPack,
+    decodeWordPackManifest,
+    displayNameFromFileName,
+    emptyWordPackManifest,
+    encodeWordPack,
+    encodeWordPackManifest,
+    parseWordPack,
+    type WordPackManifest,
+    type WordPackMetadata,
+    wordPackCodeSeparatorsFromSchemaConfig,
+    wordPackFilePath,
+    wordPacksManifestPath,
+} from "@/lib/word-packs";
 import Link from "@mui/material/Link";
 
 const kFuzzyMap = [
@@ -125,6 +145,10 @@ function OptionsPage() {
     const [personalRepoURL, setPersonalRepoURL] = useState<string | null>(null);
     const [personalRepoSchemaId, setPersonalRepoSchemaId] = useState<string | null>(null);
 
+    const [wordPacks, setWordPacks] = useState<WordPackMetadata[]>([]);
+    const [wordPackImporting, setWordPackImporting] = useState(false);
+    const [wordPackError, setWordPackError] = useState<string | null>(null);
+
     const fydeosUserDefinedSchema = "fydeosUserDefinedSchema";
 
     // chrome.storage.local.get
@@ -199,6 +223,7 @@ function OptionsPage() {
         loadSettings();
         loadSchemaList();
         loadLocalSchemaList();
+        loadWordPacks(kDefaultSettings.schema);
 
         const listener = (m: { rimeStatusChanged?: boolean }) => {
             if (m.rimeStatusChanged) {
@@ -221,6 +246,11 @@ function OptionsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    useEffect(() => {
+        loadWordPacks(imeSettings.schema);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [imeSettings.schema]);
+
     async function loadRime() {
         await chrome.storage.sync.set({ settings: imeSettings });
         if (!engineStatus.loading) {
@@ -242,6 +272,142 @@ function OptionsPage() {
             changeSettings({ algebraList: _.uniq([...imeSettings.algebraList, val]) });
         } else {
             changeSettings({ algebraList: imeSettings.algebraList.filter(a => a != val) });
+        }
+    }
+
+    async function readWordPackManifest(schemaId: string): Promise<WordPackManifest> {
+        const fs = await getFs();
+        const manifestPath = wordPacksManifestPath(schemaId);
+        if (await fs.readEntryRaw(manifestPath)) {
+            return decodeWordPackManifest(await fs.readWholeFile(manifestPath));
+        }
+
+        const legacyPath = customPhraseFilePath(schemaId);
+        const legacyEntry = await fs.readEntryRaw(legacyPath);
+        if (!legacyEntry || legacyEntry.isDirectory) {
+            return emptyWordPackManifest();
+        }
+
+        const now = legacyEntry.mtime || Date.now();
+        return {
+            version: 1,
+            packs: [{
+                id: 'custom_phrase',
+                name: $$("word_pack_legacy_name"),
+                entryCount: decodeWordPack(await fs.readWholeFile(legacyPath)).length,
+                enabled: true,
+                installedAt: now,
+                updatedAt: now,
+            }],
+        };
+    }
+
+    async function writeWordPackManifest(schemaId: string, manifest: WordPackManifest) {
+        const fs = await getFs();
+        await fs.writeWholeFile(wordPacksManifestPath(schemaId), encodeWordPackManifest(manifest));
+    }
+
+    async function loadWordPacks(schemaId: string) {
+        try {
+            const manifest = await readWordPackManifest(schemaId);
+            setWordPacks(manifest.packs);
+            setWordPackError(null);
+        } catch (ex) {
+            setWordPackError($$("word_pack_import_error") + String(ex));
+            setWordPacks([]);
+        }
+    }
+
+    async function loadWordPackCodeSeparators(schemaId: string): Promise<string> {
+        try {
+            const fs = await getFs();
+            const schemaConfigBuffer = await fs.readWholeFile(`/root/${schemaId}/build/${schemaId}.schema.yaml`);
+            const schemaConfig = parse(new TextDecoder().decode(schemaConfigBuffer));
+            return wordPackCodeSeparatorsFromSchemaConfig(schemaConfig);
+        } catch (ex) {
+            console.warn(`Could not read word pack code separators for schema ${schemaId}`, ex);
+            return '';
+        }
+    }
+
+    async function importWordPack(file: File) {
+        setWordPackError(null);
+        setWordPackImporting(true);
+        try {
+            const text = await file.text();
+            const codeSeparators = await loadWordPackCodeSeparators(imeSettings.schema);
+            const { entries, skippedLines } = parseWordPack(text, { codeSeparators });
+            if (entries.length === 0) {
+                setWordPackError($$("word_pack_empty"));
+                return;
+            }
+            if (skippedLines > 0) {
+                console.warn(`Word pack: skipped ${skippedLines} malformed lines`);
+            }
+            if (entries.length > 50_000) {
+                setWordPackError($$("word_pack_large_warning"));
+            }
+            const fs = await getFs();
+            const manifest = await readWordPackManifest(imeSettings.schema);
+            const id = createWordPackId(file.name, manifest.packs.map(pack => pack.id));
+            const now = Date.now();
+            const pack: WordPackMetadata = {
+                id,
+                name: displayNameFromFileName(file.name),
+                entryCount: entries.length,
+                enabled: true,
+                installedAt: now,
+                updatedAt: now,
+            };
+            const nextManifest: WordPackManifest = {
+                version: 1,
+                packs: [...manifest.packs, pack],
+            };
+            const path = wordPackFilePath(imeSettings.schema, id);
+            await fs.writeWholeFile(path, encodeWordPack(entries));
+            await fs.writeWholeFile(wordPacksManifestPath(imeSettings.schema), encodeWordPackManifest(nextManifest));
+            setWordPacks(nextManifest.packs);
+            await sendMessage("ReloadRime");
+        } catch (ex) {
+            setWordPackError($$("word_pack_import_error") + String(ex));
+        } finally {
+            setWordPackImporting(false);
+        }
+    }
+
+    async function toggleWordPackEnabled(id: string, enabled: boolean) {
+        setWordPackError(null);
+        try {
+            const manifest = await readWordPackManifest(imeSettings.schema);
+            const nextManifest: WordPackManifest = {
+                version: 1,
+                packs: manifest.packs.map(pack => pack.id === id
+                    ? { ...pack, enabled, updatedAt: Date.now() }
+                    : pack),
+            };
+            await writeWordPackManifest(imeSettings.schema, nextManifest);
+            setWordPacks(nextManifest.packs);
+            await sendMessage("ReloadRime");
+        } catch (ex) {
+            setWordPackError($$("word_pack_import_error") + String(ex));
+        }
+    }
+
+    async function removeWordPack(id: string) {
+        setWordPackError(null);
+        try {
+            const fs = await getFs();
+            const manifest = await readWordPackManifest(imeSettings.schema);
+            const nextManifest: WordPackManifest = {
+                version: 1,
+                packs: manifest.packs.filter(pack => pack.id !== id),
+            };
+            await fs.delPath(wordPackFilePath(imeSettings.schema, id));
+            await fs.writeWholeFile(wordPacksManifestPath(imeSettings.schema), encodeWordPackManifest(nextManifest));
+            setWordPacks(nextManifest.packs);
+            await sendMessage("ReloadRime");
+        } catch (ex) {
+            setWordPackError($$("word_pack_import_error") + String(ex));
         }
     }
 
@@ -754,6 +920,9 @@ function OptionsPage() {
         </div>
     );
 
+    const activeWordPackEntryCount = wordPacks
+        .filter(pack => pack.enabled)
+        .reduce((sum, pack) => sum + pack.entryCount, 0);
     const manifest = chrome.runtime.getManifest();
 
     return <ThemeProvider theme={theme}>
@@ -1026,6 +1195,240 @@ function OptionsPage() {
                     </FormControl>
                 </div>
             </div>}
+
+            <div className={styles.formGroup}>
+                <div className={styles.formBox}>
+                    <FormControl className={styles.formControl}>
+                        <Stack
+                            direction="row"
+                            alignItems="center"
+                            justifyContent="space-between"
+                            spacing={2}
+                            sx={{ mb: 1.25 }}
+                        >
+                            <Stack direction="row" alignItems="center" spacing={1.25} sx={{ minWidth: 0 }}>
+                                <Box
+                                    sx={{
+                                        width: 34,
+                                        height: 34,
+                                        borderRadius: 2,
+                                        display: 'grid',
+                                        placeItems: 'center',
+                                        color: 'primary.main',
+                                        backgroundColor: 'rgba(228, 0, 70, 0.08)',
+                                        border: '1px solid rgba(228, 0, 70, 0.12)',
+                                        flex: '0 0 auto',
+                                    }}
+                                >
+                                    <LibraryBooksOutlinedIcon fontSize="small" />
+                                </Box>
+                                <Box sx={{ minWidth: 0 }}>
+                                    <div className={styles.formLabel} style={{ marginBottom: 0 }}>
+                                        {$$("word_pack_section_title")}
+                                    </div>
+                                    {wordPacks.length > 0 && (
+                                        <Box sx={{ fontSize: '0.78rem', color: 'text.secondary', mt: 0.25 }}>
+                                            {$$("word_pack_active_entry_count", String(activeWordPackEntryCount))}
+                                        </Box>
+                                    )}
+                                </Box>
+                            </Stack>
+                            {wordPacks.length > 0 && (
+                                <Chip
+                                    size="small"
+                                    variant="outlined"
+                                    label={`${wordPacks.filter(pack => pack.enabled).length}/${wordPacks.length}`}
+                                    sx={{
+                                        height: 24,
+                                        borderColor: 'rgba(228, 0, 70, 0.24)',
+                                        color: 'primary.main',
+                                        backgroundColor: 'rgba(228, 0, 70, 0.04)',
+                                        fontWeight: 500,
+                                    }}
+                                />
+                            )}
+                        </Stack>
+                        <Box sx={{ fontSize: '0.875rem', color: 'text.secondary', mb: 1.5 }}>
+                            {$$("word_pack_hint")}
+                        </Box>
+                        {wordPacks.length > 0 ? (
+                            <Box
+                                sx={{
+                                    mb: 1.5,
+                                    border: '1px solid rgba(0, 0, 0, 0.08)',
+                                    borderRadius: 2,
+                                    overflow: 'hidden',
+                                    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+                                }}
+                            >
+                                <List dense disablePadding sx={{ py: 0 }}>
+                                    {wordPacks.map((pack) => (
+                                        <ListItem
+                                            key={pack.id}
+                                            divider
+                                            sx={{
+                                                px: 1.5,
+                                                py: 1.15,
+                                                gap: 1.5,
+                                                transition: 'background-color 120ms ease',
+                                                '&:last-child': { borderBottom: 0 },
+                                                '&:hover': { backgroundColor: 'rgba(228, 0, 70, 0.035)' },
+                                            }}
+                                        >
+                                            <Box
+                                                sx={{
+                                                    width: 8,
+                                                    height: 38,
+                                                    borderRadius: 1,
+                                                    backgroundColor: pack.enabled
+                                                        ? 'primary.main'
+                                                        : 'rgba(0, 0, 0, 0.18)',
+                                                    flex: '0 0 auto',
+                                                }}
+                                            />
+                                            <ListItemText
+                                                primary={pack.name}
+                                                secondary={$$("word_pack_entry_count", String(pack.entryCount))}
+                                                primaryTypographyProps={{
+                                                    sx: {
+                                                        fontSize: '0.92rem',
+                                                        fontWeight: 600,
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis',
+                                                        whiteSpace: 'nowrap',
+                                                        maxWidth: 360,
+                                                    },
+                                                }}
+                                                secondaryTypographyProps={{
+                                                    sx: {
+                                                        fontSize: '0.78rem',
+                                                        color: 'text.secondary',
+                                                        mt: 0.2,
+                                                    },
+                                                }}
+                                                sx={{ minWidth: 0, my: 0 }}
+                                            />
+                                            <Stack direction="row" spacing={1} alignItems="center" sx={{ ml: 'auto' }}>
+                                                <Chip
+                                                    size="small"
+                                                    label={pack.enabled ? $$("word_pack_enabled") : $$("word_pack_disabled")}
+                                                    sx={{
+                                                        height: 24,
+                                                        minWidth: 76,
+                                                        fontSize: '0.75rem',
+                                                        fontWeight: 500,
+                                                        color: pack.enabled ? 'primary.main' : 'text.secondary',
+                                                        backgroundColor: pack.enabled
+                                                            ? 'rgba(228, 0, 70, 0.08)'
+                                                            : 'rgba(0, 0, 0, 0.05)',
+                                                    }}
+                                                />
+                                                <Switch
+                                                    size="small"
+                                                    checked={pack.enabled}
+                                                    onChange={(_, checked) => toggleWordPackEnabled(pack.id, checked)}
+                                                    disabled={wordPackImporting}
+                                                    inputProps={{ 'aria-label': pack.enabled ? $$("word_pack_enabled") : $$("word_pack_disabled") }}
+                                                />
+                                                <Tooltip title={$$("word_pack_remove_button")}>
+                                                    <span>
+                                                        <IconButton
+                                                            aria-label={$$("word_pack_remove_button")}
+                                                            onClick={() => removeWordPack(pack.id)}
+                                                            disabled={wordPackImporting}
+                                                            color="error"
+                                                            size="small"
+                                                            sx={{
+                                                                border: '1px solid rgba(211, 47, 47, 0.16)',
+                                                                backgroundColor: 'rgba(211, 47, 47, 0.04)',
+                                                                '&:hover': {
+                                                                    backgroundColor: 'rgba(211, 47, 47, 0.08)',
+                                                                },
+                                                            }}
+                                                        >
+                                                            <DeleteOutlineIcon fontSize="small" />
+                                                        </IconButton>
+                                                    </span>
+                                                </Tooltip>
+                                            </Stack>
+                                        </ListItem>
+                                    ))}
+                                </List>
+                            </Box>
+                        ) : (
+                            <Box
+                                sx={{
+                                    mb: 1.5,
+                                    p: 2,
+                                    borderRadius: 2,
+                                    border: '1px dashed rgba(228, 0, 70, 0.28)',
+                                    backgroundColor: 'rgba(228, 0, 70, 0.035)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 1.5,
+                                }}
+                            >
+                                <Box
+                                    sx={{
+                                        width: 32,
+                                        height: 32,
+                                        borderRadius: 2,
+                                        display: 'grid',
+                                        placeItems: 'center',
+                                        color: 'primary.main',
+                                        backgroundColor: 'rgba(255, 255, 255, 0.86)',
+                                        border: '1px solid rgba(228, 0, 70, 0.14)',
+                                        flex: '0 0 auto',
+                                    }}
+                                >
+                                    <CloudUploadIcon fontSize="small" />
+                                </Box>
+                                <Box sx={{ fontSize: '0.875rem', color: 'text.secondary' }}>
+                                {$$("word_pack_empty_list")}
+                                </Box>
+                            </Box>
+                        )}
+                        <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end">
+                            <input
+                                type="file"
+                                accept=".txt,.tsv"
+                                id="word-pack-import-input"
+                                style={{ display: 'none' }}
+                                onChange={async (e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                        await importWordPack(e.target.files[0]);
+                                        e.target.value = '';
+                                    }
+                                }}
+                            />
+                            <Button
+                                variant={wordPacks.length > 0 ? "outlined" : "contained"}
+                                startIcon={wordPackImporting ? <CircularProgress size={16} /> : <CloudUploadIcon />}
+                                onClick={() => document.getElementById('word-pack-import-input')?.click()}
+                                disabled={wordPackImporting}
+                                size="small"
+                            >
+                                {$$("word_pack_import_button")}
+                            </Button>
+                        </Stack>
+                        {wordPackError && (
+                            <Box
+                                sx={{
+                                    color: 'error.main',
+                                    fontSize: '0.875rem',
+                                    mt: 1,
+                                    p: 1,
+                                    borderRadius: 1.5,
+                                    backgroundColor: 'rgba(211, 47, 47, 0.06)',
+                                    border: '1px solid rgba(211, 47, 47, 0.12)',
+                                }}
+                            >
+                                {wordPackError}
+                            </Box>
+                        )}
+                    </FormControl>
+                </div>
+            </div>
 
             <div className={styles.formGroup}>
                 <div className={styles.formBox}>
