@@ -43,21 +43,19 @@ import { detectSchemaInZip, importSchemaFromZip } from "@/lib/import-schema";
 import { getInstalledSchemaIds } from "@/lib/schema-install";
 import { sendMessage } from "@/lib/messaging";
 import {
-    createWordPackId,
-    customPhraseFilePath,
-    decodeWordPack,
-    decodeWordPackManifest,
-    displayNameFromFileName,
-    emptyWordPackManifest,
-    encodeWordPack,
-    encodeWordPackManifest,
-    parseWordPack,
-    type WordPackManifest,
-    type WordPackMetadata,
-    wordPackCodeSeparatorsFromSchemaConfig,
-    wordPackFilePath,
-    wordPacksManifestPath,
-} from "@/lib/word-packs";
+    decodeDictPackManifest,
+    buildDictPackYaml,
+    buildRawTableDb,
+    dictPackArtifactPath,
+    dictPacksManifestPath,
+    dictPackRawTablePath,
+    encodeDictPackManifest,
+    parseDictPackSourceBytes,
+    type DictPackEntry,
+    type DictPackManifest,
+    type DictPackMetadata,
+    type DictPackSource,
+} from "@/lib/dict-packs";
 import Link from "@mui/material/Link";
 
 const kFuzzyMap = [
@@ -145,9 +143,9 @@ function OptionsPage() {
     const [personalRepoURL, setPersonalRepoURL] = useState<string | null>(null);
     const [personalRepoSchemaId, setPersonalRepoSchemaId] = useState<string | null>(null);
 
-    const [wordPacks, setWordPacks] = useState<WordPackMetadata[]>([]);
-    const [wordPackImporting, setWordPackImporting] = useState(false);
-    const [wordPackError, setWordPackError] = useState<string | null>(null);
+    const [dictPacks, setDictPacks] = useState<DictPackMetadata[]>([]);
+    const [dictPackImporting, setDictPackImporting] = useState(false);
+    const [dictPackError, setDictPackError] = useState<string | null>(null);
 
     const fydeosUserDefinedSchema = "fydeosUserDefinedSchema";
 
@@ -223,7 +221,7 @@ function OptionsPage() {
         loadSettings();
         loadSchemaList();
         loadLocalSchemaList();
-        loadWordPacks(kDefaultSettings.schema);
+        loadDictPacks(kDefaultSettings.schema);
 
         const listener = (m: { rimeStatusChanged?: boolean }) => {
             if (m.rimeStatusChanged) {
@@ -247,7 +245,7 @@ function OptionsPage() {
     }, []);
 
     useEffect(() => {
-        loadWordPacks(imeSettings.schema);
+        loadDictPacks(imeSettings.schema);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [imeSettings.schema]);
 
@@ -275,139 +273,260 @@ function OptionsPage() {
         }
     }
 
-    async function readWordPackManifest(schemaId: string): Promise<WordPackManifest> {
+    async function readDictPackManifest(schemaId: string): Promise<DictPackManifest> {
         const fs = await getFs();
-        const manifestPath = wordPacksManifestPath(schemaId);
+        const manifestPath = dictPacksManifestPath(schemaId);
         if (await fs.readEntryRaw(manifestPath)) {
-            return decodeWordPackManifest(await fs.readWholeFile(manifestPath));
+            try {
+                return decodeDictPackManifest(await fs.readWholeFile(manifestPath));
+            } catch {
+                // fall through to empty
+            }
         }
-
-        const legacyPath = customPhraseFilePath(schemaId);
-        const legacyEntry = await fs.readEntryRaw(legacyPath);
-        if (!legacyEntry || legacyEntry.isDirectory) {
-            return emptyWordPackManifest();
-        }
-
-        const now = legacyEntry.mtime || Date.now();
-        return {
-            version: 1,
-            packs: [{
-                id: 'custom_phrase',
-                name: $$("word_pack_legacy_name"),
-                entryCount: decodeWordPack(await fs.readWholeFile(legacyPath)).length,
-                enabled: true,
-                installedAt: now,
-                updatedAt: now,
-            }],
-        };
+        return { version: 1, packs: [] };
     }
 
-    async function writeWordPackManifest(schemaId: string, manifest: WordPackManifest) {
+    async function writeDictPackManifest(schemaId: string, manifest: DictPackManifest) {
         const fs = await getFs();
-        await fs.writeWholeFile(wordPacksManifestPath(schemaId), encodeWordPackManifest(manifest));
+        await fs.writeWholeFile(dictPacksManifestPath(schemaId), encodeDictPackManifest(manifest));
     }
 
-    async function loadWordPacks(schemaId: string) {
+    async function loadDictPacks(schemaId: string) {
         try {
-            const manifest = await readWordPackManifest(schemaId);
-            setWordPacks(manifest.packs);
-            setWordPackError(null);
+            const manifest = await readDictPackManifest(schemaId);
+            setDictPacks(manifest.packs);
+            setDictPackError(null);
         } catch (ex) {
-            setWordPackError($$("word_pack_import_error") + String(ex));
-            setWordPacks([]);
+            setDictPackError($$("dict_pack_import_error") + String(ex));
+            setDictPacks([]);
         }
     }
 
-    async function loadWordPackCodeSeparators(schemaId: string): Promise<string> {
+    async function importDictPack(file: File) {
+        setDictPackError(null);
+        setDictPackImporting(true);
         try {
-            const fs = await getFs();
-            const schemaConfigBuffer = await fs.readWholeFile(`/root/${schemaId}/build/${schemaId}.schema.yaml`);
-            const schemaConfig = parse(new TextDecoder().decode(schemaConfigBuffer));
-            return wordPackCodeSeparatorsFromSchemaConfig(schemaConfig);
-        } catch (ex) {
-            console.warn(`Could not read word pack code separators for schema ${schemaId}`, ex);
-            return '';
-        }
-    }
-
-    async function importWordPack(file: File) {
-        setWordPackError(null);
-        setWordPackImporting(true);
-        try {
-            const text = await file.text();
-            const codeSeparators = await loadWordPackCodeSeparators(imeSettings.schema);
-            const { entries, skippedLines } = parseWordPack(text, { codeSeparators });
-            if (entries.length === 0) {
-                setWordPackError($$("word_pack_empty"));
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const manifest = await readDictPackManifest(imeSettings.schema);
+            const existingPackNames = new Set(manifest.packs.map(p => p.packName));
+            const existingDisplayNames = new Map(manifest.packs.map(p => [p.name.trim().normalize('NFC'), p.packName]));
+            const source = parseDictPackSourceBytes(file.name, bytes, existingPackNames, existingDisplayNames);
+            if (source.entryCount === 0) {
+                setDictPackError($$("dict_pack_empty"));
                 return;
             }
-            if (skippedLines > 0) {
-                console.warn(`Word pack: skipped ${skippedLines} malformed lines`);
-            }
-            if (entries.length > 50_000) {
-                setWordPackError($$("word_pack_large_warning"));
-            }
-            const fs = await getFs();
-            const manifest = await readWordPackManifest(imeSettings.schema);
-            const id = createWordPackId(file.name, manifest.packs.map(pack => pack.id));
-            const now = Date.now();
-            const pack: WordPackMetadata = {
-                id,
-                name: displayNameFromFileName(file.name),
-                entryCount: entries.length,
-                enabled: true,
-                installedAt: now,
-                updatedAt: now,
-            };
-            const nextManifest: WordPackManifest = {
-                version: 1,
-                packs: [...manifest.packs, pack],
-            };
-            const path = wordPackFilePath(imeSettings.schema, id);
-            await fs.writeWholeFile(path, encodeWordPack(entries));
-            await fs.writeWholeFile(wordPacksManifestPath(imeSettings.schema), encodeWordPackManifest(nextManifest));
-            setWordPacks(nextManifest.packs);
-            await sendMessage("ReloadRime");
+            await installDictPackSource(source);
         } catch (ex) {
-            setWordPackError($$("word_pack_import_error") + String(ex));
+            setDictPackError($$("dict_pack_import_error") + String(ex));
         } finally {
-            setWordPackImporting(false);
+            setDictPackImporting(false);
         }
     }
 
-    async function toggleWordPackEnabled(id: string, enabled: boolean) {
-        setWordPackError(null);
-        try {
-            const manifest = await readWordPackManifest(imeSettings.schema);
-            const nextManifest: WordPackManifest = {
-                version: 1,
-                packs: manifest.packs.map(pack => pack.id === id
-                    ? { ...pack, enabled, updatedAt: Date.now() }
-                    : pack),
-            };
-            await writeWordPackManifest(imeSettings.schema, nextManifest);
-            setWordPacks(nextManifest.packs);
-            await sendMessage("ReloadRime");
-        } catch (ex) {
-            setWordPackError($$("word_pack_import_error") + String(ex));
-        }
-    }
-
-    async function removeWordPack(id: string) {
-        setWordPackError(null);
+    async function cleanupSharedYaml(packName: string) {
         try {
             const fs = await getFs();
-            const manifest = await readWordPackManifest(imeSettings.schema);
-            const nextManifest: WordPackManifest = {
+            await fs.delPath(`/root/${imeSettings.schema}/shared/${packName}.dict.yaml`);
+        } catch { /* file may not have been written */ }
+    }
+
+    async function installDictPackSource(source: DictPackSource) {
+        if (!source.entries || source.entries.length === 0) {
+            const compiled = await compileDictPackAndInstall(source.packName, source.dictYaml);
+            if (!compiled) return;
+            try {
+                await upsertDictPackManifestEntry({
+                    packName: source.packName,
+                    displayName: source.displayName,
+                    entryCount: source.entryCount,
+                    compiledEntryCount: source.entryCount,
+                    rawEntryCount: 0,
+                });
+                await sendMessage("ReloadRime");
+            } catch (ex) {
+                await deleteIfExists(dictPackArtifactPath(imeSettings.schema, source.packName));
+                await cleanupSharedYaml(source.packName);
+                throw ex;
+            }
+            return;
+        }
+
+        const classified = await sendMessage("ClassifyDictPackEntries", {
+            schemaId: imeSettings.schema,
+            packName: source.packName,
+            packDictYaml: source.dictYaml,
+        });
+        if (!classified.ok) {
+            setDictPackError($$("dict_pack_compile_error") + classified.warnings.join('\n'));
+            return;
+        }
+
+        const validKeys = new Set(classified.entries.map(entry => dictEntryKey(entry.text, entry.code)));
+        const compiledEntries = source.entries.filter(entry => validKeys.has(dictEntryKey(entry.text, entry.code)));
+        const rawEntries = source.entries.filter(entry => !validKeys.has(dictEntryKey(entry.text, entry.code)));
+        const rawTableName = rawEntries.length > 0 ? `${source.packName}_raw` : undefined;
+
+        if (compiledEntries.length > 0) {
+            const compiled = await compileDictPackAndInstall(
+                source.packName,
+                buildDictPackYaml(source.packName, compiledEntries),
+            );
+            if (!compiled) return;
+        } else {
+            await cleanupSharedYaml(source.packName);
+        }
+
+        try {
+            if (rawEntries.length > 0 && rawTableName) {
+                await installRawTable(rawTableName, rawEntries);
+            }
+            await upsertDictPackManifestEntry({
+                packName: source.packName,
+                displayName: source.displayName,
+                entryCount: compiledEntries.length + rawEntries.length,
+                compiledEntryCount: compiledEntries.length,
+                rawEntryCount: rawEntries.length,
+                rawTableName,
+            });
+        } catch (ex) {
+            if (compiledEntries.length > 0) {
+                await deleteIfExists(dictPackArtifactPath(imeSettings.schema, source.packName));
+                await cleanupSharedYaml(source.packName);
+            }
+            if (rawTableName) {
+                await deleteIfExists(dictPackRawTablePath(imeSettings.schema, rawTableName));
+            }
+            throw ex;
+        }
+        if (classified.warnings.length > 0) {
+            console.warn("Dict pack classification warnings:", classified.warnings);
+        }
+        await sendMessage("ReloadRime");
+    }
+
+    async function compileDictPackAndInstall(
+        packName: string,
+        dictYaml: string,
+    ): Promise<boolean> {
+        let result;
+        try {
+            result = await sendMessage("CompileDictPack", {
+                schemaId: imeSettings.schema,
+                packName,
+                packDictYaml: dictYaml,
+            });
+        } catch (ex) {
+            await cleanupSharedYaml(packName);
+            throw ex;
+        }
+        if (!result.ok) {
+            await cleanupSharedYaml(packName);
+            setDictPackError($$("dict_pack_compile_error") + result.warnings.join('\n'));
+            return false;
+        }
+        if (result.warnings.length > 0) {
+            console.warn("Dict pack compile warnings:", result.warnings);
+        }
+        return true;
+    }
+
+    async function installRawTable(tableName: string, entries: DictPackEntry[]) {
+        const fs = await getFs();
+        await fs.writeWholeFile(
+            dictPackRawTablePath(imeSettings.schema, tableName),
+            buildRawTableDb(tableName, entries),
+        );
+    }
+
+    async function upsertDictPackManifestEntry(req: {
+        packName: string;
+        displayName: string;
+        entryCount: number;
+        compiledEntryCount: number;
+        rawEntryCount: number;
+        rawTableName?: string;
+    }) {
+        const manifest = await readDictPackManifest(imeSettings.schema);
+        const now = Date.now();
+        const existingIndex = manifest.packs.findIndex(p => p.packName === req.packName);
+        const existing = existingIndex >= 0 ? manifest.packs[existingIndex] : undefined;
+        if (existing?.rawTableName && existing.rawTableName !== req.rawTableName) {
+            await deleteIfExists(dictPackRawTablePath(imeSettings.schema, existing.rawTableName));
+        }
+        if (existing && req.compiledEntryCount === 0 && (existing.compiledEntryCount ?? existing.entryCount) > 0) {
+            await deleteIfExists(dictPackArtifactPath(imeSettings.schema, existing.packName));
+            await cleanupSharedYaml(existing.packName);
+        }
+        const entry: DictPackMetadata = {
+            id: req.packName,
+            name: req.displayName,
+            packName: req.packName,
+            baseDictionary: imeSettings.schema,
+            entryCount: req.entryCount,
+            compiledEntryCount: req.compiledEntryCount,
+            rawEntryCount: req.rawEntryCount,
+            rawTableName: req.rawTableName,
+            enabled: true,
+            installedAt: existingIndex >= 0 ? manifest.packs[existingIndex].installedAt : now,
+            updatedAt: now,
+            source: 'user',
+        };
+        const packs = existingIndex >= 0
+            ? manifest.packs.map((p, i) => i === existingIndex ? entry : p)
+            : [...manifest.packs, entry];
+        const nextManifest: DictPackManifest = { version: 1, packs };
+        await writeDictPackManifest(imeSettings.schema, nextManifest);
+        setDictPacks(nextManifest.packs);
+    }
+
+    async function deleteIfExists(path: string) {
+        try {
+            const fs = await getFs();
+            await fs.delPath(path);
+        } catch { /* file may not exist */ }
+    }
+
+    function dictEntryKey(text: string, code: string): string {
+        return `${text}\t${code.trim()}`;
+    }
+
+    async function toggleDictPackEnabled(id: string, enabled: boolean) {
+        setDictPackError(null);
+        try {
+            const manifest = await readDictPackManifest(imeSettings.schema);
+            const nextManifest: DictPackManifest = {
                 version: 1,
-                packs: manifest.packs.filter(pack => pack.id !== id),
+                packs: manifest.packs.map(p => p.id === id ? { ...p, enabled, updatedAt: Date.now() } : p),
             };
-            await fs.delPath(wordPackFilePath(imeSettings.schema, id));
-            await fs.writeWholeFile(wordPacksManifestPath(imeSettings.schema), encodeWordPackManifest(nextManifest));
-            setWordPacks(nextManifest.packs);
+            await writeDictPackManifest(imeSettings.schema, nextManifest);
+            setDictPacks(nextManifest.packs);
             await sendMessage("ReloadRime");
         } catch (ex) {
-            setWordPackError($$("word_pack_import_error") + String(ex));
+            setDictPackError($$("dict_pack_import_error") + String(ex));
+        }
+    }
+
+    async function removeDictPack(id: string) {
+        setDictPackError(null);
+        try {
+            const manifest = await readDictPackManifest(imeSettings.schema);
+            const pack = manifest.packs.find(p => p.id === id);
+            const nextManifest: DictPackManifest = {
+                version: 1,
+                packs: manifest.packs.filter(p => p.id !== id),
+            };
+            if (pack) {
+                await deleteIfExists(dictPackArtifactPath(imeSettings.schema, pack.packName));
+                await deleteIfExists(`/root/${imeSettings.schema}/shared/${pack.packName}.dict.yaml`);
+                if (pack.rawTableName) {
+                    await deleteIfExists(dictPackRawTablePath(imeSettings.schema, pack.rawTableName));
+                }
+            }
+            await writeDictPackManifest(imeSettings.schema, nextManifest);
+            setDictPacks(nextManifest.packs);
+            await sendMessage("ReloadRime");
+        } catch (ex) {
+            setDictPackError($$("dict_pack_import_error") + String(ex));
         }
     }
 
@@ -920,7 +1039,7 @@ function OptionsPage() {
         </div>
     );
 
-    const activeWordPackEntryCount = wordPacks
+    const activeDictPackEntryCount = dictPacks
         .filter(pack => pack.enabled)
         .reduce((sum, pack) => sum + pack.entryCount, 0);
     const manifest = chrome.runtime.getManifest();
@@ -1199,24 +1318,18 @@ function OptionsPage() {
             <div className={styles.formGroup}>
                 <div className={styles.formBox}>
                     <FormControl className={styles.formControl}>
-                        <Stack
-                            direction="row"
-                            alignItems="center"
-                            justifyContent="space-between"
-                            spacing={2}
-                            sx={{ mb: 1.25 }}
-                        >
-                            <Stack direction="row" alignItems="center" spacing={1.25} sx={{ minWidth: 0 }}>
+                        <Stack direction="row" justifyContent="space-between" alignItems="flex-start" sx={{ mb: 1 }}>
+                            <Stack direction="row" spacing={1} alignItems="center">
                                 <Box
                                     sx={{
-                                        width: 34,
-                                        height: 34,
+                                        width: 32,
+                                        height: 32,
                                         borderRadius: 2,
                                         display: 'grid',
                                         placeItems: 'center',
                                         color: 'primary.main',
-                                        backgroundColor: 'rgba(228, 0, 70, 0.08)',
-                                        border: '1px solid rgba(228, 0, 70, 0.12)',
+                                        backgroundColor: 'rgba(228, 0, 70, 0.06)',
+                                        border: '1px solid rgba(228, 0, 70, 0.14)',
                                         flex: '0 0 auto',
                                     }}
                                 >
@@ -1224,20 +1337,20 @@ function OptionsPage() {
                                 </Box>
                                 <Box sx={{ minWidth: 0 }}>
                                     <div className={styles.formLabel} style={{ marginBottom: 0 }}>
-                                        {$$("word_pack_section_title")}
+                                        {$$("dict_pack_section_title")}
                                     </div>
-                                    {wordPacks.length > 0 && (
+                                    {dictPacks.length > 0 && (
                                         <Box sx={{ fontSize: '0.78rem', color: 'text.secondary', mt: 0.25 }}>
-                                            {$$("word_pack_active_entry_count", String(activeWordPackEntryCount))}
+                                            {$$("dict_pack_active_entry_count", String(activeDictPackEntryCount))}
                                         </Box>
                                     )}
                                 </Box>
                             </Stack>
-                            {wordPacks.length > 0 && (
+                            {dictPacks.length > 0 && (
                                 <Chip
                                     size="small"
                                     variant="outlined"
-                                    label={`${wordPacks.filter(pack => pack.enabled).length}/${wordPacks.length}`}
+                                    label={`${dictPacks.filter(p => p.enabled).length}/${dictPacks.length}`}
                                     sx={{
                                         height: 24,
                                         borderColor: 'rgba(228, 0, 70, 0.24)',
@@ -1249,9 +1362,9 @@ function OptionsPage() {
                             )}
                         </Stack>
                         <Box sx={{ fontSize: '0.875rem', color: 'text.secondary', mb: 1.5 }}>
-                            {$$("word_pack_hint")}
+                            {$$("dict_pack_hint")}
                         </Box>
-                        {wordPacks.length > 0 ? (
+                        {dictPacks.length > 0 ? (
                             <Box
                                 sx={{
                                     mb: 1.5,
@@ -1262,7 +1375,7 @@ function OptionsPage() {
                                 }}
                             >
                                 <List dense disablePadding sx={{ py: 0 }}>
-                                    {wordPacks.map((pack) => (
+                                    {dictPacks.map((pack) => (
                                         <ListItem
                                             key={pack.id}
                                             divider
@@ -1280,15 +1393,13 @@ function OptionsPage() {
                                                     width: 8,
                                                     height: 38,
                                                     borderRadius: 1,
-                                                    backgroundColor: pack.enabled
-                                                        ? 'primary.main'
-                                                        : 'rgba(0, 0, 0, 0.18)',
+                                                    backgroundColor: pack.enabled ? 'primary.main' : 'rgba(0, 0, 0, 0.18)',
                                                     flex: '0 0 auto',
                                                 }}
                                             />
                                             <ListItemText
                                                 primary={pack.name}
-                                                secondary={$$("word_pack_entry_count", String(pack.entryCount))}
+                                                secondary={$$("dict_pack_entry_count", String(pack.entryCount))}
                                                 primaryTypographyProps={{
                                                     sx: {
                                                         fontSize: '0.92rem',
@@ -1299,51 +1410,41 @@ function OptionsPage() {
                                                         maxWidth: 360,
                                                     },
                                                 }}
-                                                secondaryTypographyProps={{
-                                                    sx: {
-                                                        fontSize: '0.78rem',
-                                                        color: 'text.secondary',
-                                                        mt: 0.2,
-                                                    },
-                                                }}
+                                                secondaryTypographyProps={{ sx: { fontSize: '0.78rem', color: 'text.secondary', mt: 0.2 } }}
                                                 sx={{ minWidth: 0, my: 0 }}
                                             />
                                             <Stack direction="row" spacing={1} alignItems="center" sx={{ ml: 'auto' }}>
                                                 <Chip
                                                     size="small"
-                                                    label={pack.enabled ? $$("word_pack_enabled") : $$("word_pack_disabled")}
+                                                    label={pack.enabled ? $$("dict_pack_enabled") : $$("dict_pack_disabled")}
                                                     sx={{
                                                         height: 24,
                                                         minWidth: 76,
                                                         fontSize: '0.75rem',
                                                         fontWeight: 500,
                                                         color: pack.enabled ? 'primary.main' : 'text.secondary',
-                                                        backgroundColor: pack.enabled
-                                                            ? 'rgba(228, 0, 70, 0.08)'
-                                                            : 'rgba(0, 0, 0, 0.05)',
+                                                        backgroundColor: pack.enabled ? 'rgba(228, 0, 70, 0.08)' : 'rgba(0, 0, 0, 0.05)',
                                                     }}
                                                 />
                                                 <Switch
                                                     size="small"
                                                     checked={pack.enabled}
-                                                    onChange={(_, checked) => toggleWordPackEnabled(pack.id, checked)}
-                                                    disabled={wordPackImporting}
-                                                    inputProps={{ 'aria-label': pack.enabled ? $$("word_pack_enabled") : $$("word_pack_disabled") }}
+                                                    onChange={(_, checked) => toggleDictPackEnabled(pack.id, checked)}
+                                                    disabled={dictPackImporting}
+                                                    inputProps={{ 'aria-label': pack.enabled ? $$("dict_pack_enabled") : $$("dict_pack_disabled") }}
                                                 />
-                                                <Tooltip title={$$("word_pack_remove_button")}>
+                                                <Tooltip title={$$("dict_pack_remove_button")}>
                                                     <span>
                                                         <IconButton
-                                                            aria-label={$$("word_pack_remove_button")}
-                                                            onClick={() => removeWordPack(pack.id)}
-                                                            disabled={wordPackImporting}
+                                                            aria-label={$$("dict_pack_remove_button")}
+                                                            onClick={() => removeDictPack(pack.id)}
+                                                            disabled={dictPackImporting}
                                                             color="error"
                                                             size="small"
                                                             sx={{
                                                                 border: '1px solid rgba(211, 47, 47, 0.16)',
                                                                 backgroundColor: 'rgba(211, 47, 47, 0.04)',
-                                                                '&:hover': {
-                                                                    backgroundColor: 'rgba(211, 47, 47, 0.08)',
-                                                                },
+                                                                '&:hover': { backgroundColor: 'rgba(211, 47, 47, 0.08)' },
                                                             }}
                                                         >
                                                             <DeleteOutlineIcon fontSize="small" />
@@ -1384,34 +1485,34 @@ function OptionsPage() {
                                     <CloudUploadIcon fontSize="small" />
                                 </Box>
                                 <Box sx={{ fontSize: '0.875rem', color: 'text.secondary' }}>
-                                {$$("word_pack_empty_list")}
+                                    {$$("dict_pack_empty_list")}
                                 </Box>
                             </Box>
                         )}
-                        <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end">
+                        <Stack direction="row" spacing={1} alignItems="center" justifyContent="flex-end" sx={{ mb: 1.5 }}>
                             <input
                                 type="file"
-                                accept=".txt,.tsv"
-                                id="word-pack-import-input"
+                                accept=".txt,.tsv,.yaml,.dict.yaml,.scel"
+                                id="dict-pack-import-input"
                                 style={{ display: 'none' }}
                                 onChange={async (e) => {
                                     if (e.target.files && e.target.files[0]) {
-                                        await importWordPack(e.target.files[0]);
+                                        await importDictPack(e.target.files[0]);
                                         e.target.value = '';
                                     }
                                 }}
                             />
                             <Button
-                                variant={wordPacks.length > 0 ? "outlined" : "contained"}
-                                startIcon={wordPackImporting ? <CircularProgress size={16} /> : <CloudUploadIcon />}
-                                onClick={() => document.getElementById('word-pack-import-input')?.click()}
-                                disabled={wordPackImporting}
+                                variant={dictPacks.length > 0 ? "outlined" : "contained"}
+                                startIcon={dictPackImporting ? <CircularProgress size={16} /> : <CloudUploadIcon />}
+                                onClick={() => document.getElementById('dict-pack-import-input')?.click()}
+                                disabled={dictPackImporting}
                                 size="small"
                             >
-                                {$$("word_pack_import_button")}
+                                {dictPackImporting ? $$("dict_pack_compiling") : $$("dict_pack_import_button")}
                             </Button>
                         </Stack>
-                        {wordPackError && (
+                        {dictPackError && (
                             <Box
                                 sx={{
                                     color: 'error.main',
@@ -1423,7 +1524,7 @@ function OptionsPage() {
                                     border: '1px solid rgba(211, 47, 47, 0.12)',
                                 }}
                             >
-                                {wordPackError}
+                                {dictPackError}
                             </Box>
                         )}
                     </FormControl>
