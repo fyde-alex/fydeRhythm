@@ -8,9 +8,6 @@
     "input_method_name": {
         "message": "真文韻入力法"
     },
-    "setting_page": {
-        "message": "真文韻設定"
-    },
     "loading_engine": {
         "message": "RIME エンジンを読み込み中..."
     },
@@ -133,31 +130,53 @@
     "layout_horizontal": {
         "message": "横（ChromeOS でのみ利用可能、FydeOS では利用不可）"
     },
-    "word_pack_section_title": {
-        "message": "カスタム単語帳"
+    "dict_pack_section_title": {
+        "message": "辞書パック"
     },
-    "word_pack_hint": {
-        "message": ".txt または .tsv ファイル（形式：単語 TAB コード TAB 重み）をインポートして、現在のスキーマにカスタム単語を追加します。"
+    "dict_pack_hint": {
+        "message": ".txt、.tsv または .dict.yaml ファイルをインポートして辞書パックをコンパイルします。単語帳と異なり、前方一致と重み順の候補表示をサポートします。"
     },
-    "word_pack_import_button": {
-        "message": "単語帳をインポート"
+    "dict_pack_import_button": {
+        "message": "辞書パックをインポート"
     },
-    "word_pack_clear_button": {
-        "message": "クリア"
+    "dict_pack_empty": {
+        "message": "ファイルに有効なエントリがありません。"
     },
-    "word_pack_empty": {
-        "message": "単語帳ファイルに有効なエントリがありません。"
+    "dict_pack_import_error": {
+        "message": "辞書パックのインポートエラー："
     },
-    "word_pack_import_error": {
-        "message": "単語帳のインポート中にエラー："
+    "dict_pack_compile_error": {
+        "message": "コンパイル失敗："
     },
-    "word_pack_entry_count": {
-        "message": "$COUNT$ 件の単語を読み込みました",
+    "dict_pack_entry_count": {
+        "message": "$COUNT$ 件",
         "placeholders": {
-            "count": { "content": "$1" }
+            "count": {
+                "content": "$1"
+            }
         }
     },
-    "word_pack_large_warning": {
-        "message": "単語帳が大きすぎるとエンジンの起動が遅くなる場合があります。完全な辞書には、コンパイル済みスキーマのインポートをご利用ください。"
+    "dict_pack_enabled": {
+        "message": "有効"
+    },
+    "dict_pack_disabled": {
+        "message": "無効"
+    },
+    "dict_pack_remove_button": {
+        "message": "削除"
+    },
+    "dict_pack_empty_list": {
+        "message": "辞書パックがまだインストールされていません。ファイルをインポートするかカタログからインストールしてください。"
+    },
+    "dict_pack_active_entry_count": {
+        "message": "$COUNT$ 件が有効",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "dict_pack_compiling": {
+        "message": "コンパイル中…"
     }
 }

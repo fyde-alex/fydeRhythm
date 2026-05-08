@@ -8,9 +8,6 @@
     "input_method_name": {
         "message": "FydeRhythm IME"
     },
-    "setting_page": {
-        "message": "FydeRhythm Settings"
-    },
     "loading_engine": {
         "message": "Loading RIME Engine..."
     },
@@ -26,71 +23,71 @@
         "message": " (Last)"
     },
     "rime_engine_logs": {
-        "message": "RIME Engine Logs"  
-     },
-     "rime_engine_not_started": {
+        "message": "RIME Engine Logs"
+    },
+    "rime_engine_not_started": {
         "message": "Not Started"
-     },
-     "rime_engine_starting": {
-        "message": "Starting" 
-     },
-     "rime_engine_ready": {
+    },
+    "rime_engine_starting": {
+        "message": "Starting"
+    },
+    "rime_engine_ready": {
         "message": "Ready"
-     }, 
-     "rime_engine_starting_button": {
+    },
+    "rime_engine_starting_button": {
         "message": "Restarting RIME Engine"
-     },
-     "save_settings_and_apply_button": {
+    },
+    "save_settings_and_apply_button": {
         "message": "Save and Apply"
-     },
-     "select_schema": {
-        "message": "Select Input Schema" 
-     },  
-     "fetching_schema_list": {
+    },
+    "select_schema": {
+        "message": "Select Input Schema"
+    },
+    "fetching_schema_list": {
         "message": " (Refreshing List)"
-     },
-     "candidate_count": {
+    },
+    "candidate_count": {
         "message": "Candidates per Page"
-     }, 
-     "fuzzy_pinyin": {
-        "message": "Fuzzy Pinyin" 
-     },
-     "rime_engine_status": {
+    },
+    "fuzzy_pinyin": {
+        "message": "Fuzzy Pinyin"
+    },
+    "rime_engine_status": {
         "message": "Engine Status: "
-     },
-     "settings_changed_snackbar": {
-        "message": "Settings Changed." 
-     },
-     "error_downloading_schema": {
+    },
+    "settings_changed_snackbar": {
+        "message": "Settings Changed."
+    },
+    "error_downloading_schema": {
         "message": "Error while downloading schema: "
-     },
-     "error_removing_schema": {
+    },
+    "error_removing_schema": {
         "message": "Error while removing schema: "
-     },
-     "error_last_schema": {
+    },
+    "error_last_schema": {
         "message": "Cannot remove the last schema. At least one schema must remain installed."
-     },
-     "error_importing_schema": {
+    },
+    "error_importing_schema": {
         "message": "Error while importing schema"
-     },
-     "import_compiled_schema": {
+    },
+    "import_compiled_schema": {
         "message": "Import from ZIP"
-     },
-     "import_compiled_schema_hint": {
+    },
+    "import_compiled_schema_hint": {
         "message": "Import pre-compiled schema (.zip file)"
-     },
-     "import_predefined_schema_confirm": {
+    },
+    "import_predefined_schema_confirm": {
         "message": "Schema \"$1\" is already included in the predefined schema list. Import the predefined schema instead?"
-     },
-     "error_form": {
+    },
+    "error_form": {
         "message": "GitHub repo URL or schema_id error"
-     },
-     "error_fetch_schema_list": {
+    },
+    "error_fetch_schema_list": {
         "message": "Error while fetching schema list:"
-     },
-     "schema_home_page": {
+    },
+    "schema_home_page": {
         "message": "Schema Homepage"
-     },
+    },
     "privacy_statement": {
         "message": "Privacy Statement"
     },
@@ -133,31 +130,53 @@
     "layout_horizontal": {
         "message": "Horizontal (only available for ChromeOS, unavailable for FydeOS)"
     },
-    "word_pack_section_title": {
-        "message": "Custom Word Pack"
+    "dict_pack_section_title": {
+        "message": "Dictionary Packs"
     },
-    "word_pack_hint": {
-        "message": "Import a .txt or .tsv file (word TAB code TAB weight) to add custom words to the active schema."
+    "dict_pack_hint": {
+        "message": "Import a .txt, .tsv or .dict.yaml file to compile a dictionary pack. Unlike word packs, compiled packs support prefix matching and proper weight-based ranking."
     },
-    "word_pack_import_button": {
-        "message": "Import Word Pack"
+    "dict_pack_import_button": {
+        "message": "Import Dict Pack"
     },
-    "word_pack_clear_button": {
-        "message": "Clear"
+    "dict_pack_empty": {
+        "message": "The file contains no valid entries."
     },
-    "word_pack_empty": {
-        "message": "The word pack file contains no valid entries."
+    "dict_pack_import_error": {
+        "message": "Error importing dict pack: "
     },
-    "word_pack_import_error": {
-        "message": "Error importing word pack: "
+    "dict_pack_compile_error": {
+        "message": "Compilation failed: "
     },
-    "word_pack_entry_count": {
-        "message": "$COUNT$ words loaded",
+    "dict_pack_entry_count": {
+        "message": "$COUNT$ entries",
         "placeholders": {
-            "count": { "content": "$1" }
+            "count": {
+                "content": "$1"
+            }
         }
     },
-    "word_pack_large_warning": {
-        "message": "Large word packs may slow engine startup. For full dictionaries, use compiled schema import instead."
+    "dict_pack_enabled": {
+        "message": "Enabled"
+    },
+    "dict_pack_disabled": {
+        "message": "Disabled"
+    },
+    "dict_pack_remove_button": {
+        "message": "Remove"
+    },
+    "dict_pack_empty_list": {
+        "message": "No dictionary packs installed yet. Import a file or install from catalog."
+    },
+    "dict_pack_active_entry_count": {
+        "message": "$COUNT$ entries active",
+        "placeholders": {
+            "count": {
+                "content": "$1"
+            }
+        }
+    },
+    "dict_pack_compiling": {
+        "message": "Compiling…"
     }
 }
