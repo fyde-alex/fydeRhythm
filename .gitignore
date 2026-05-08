@@ -42,3 +42,6 @@ build-*/
 
 /public/rime_emscripten.wasm
 /entrypoints/background/rime_emscripten.js
+
+tmp/
+.vscode/
