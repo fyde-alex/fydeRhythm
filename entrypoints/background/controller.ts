@@ -6,15 +6,10 @@ import type { RimeCandidate } from "@/lib/shared-types";
 import EventEmitter from "events";
 import { listEnabledInstalledSchemas } from "./schemas";
 import {
-    customPhraseFilePath,
-    decodeWordPackManifest,
-    normalizeWordPackSourceText,
-    wordPackConfig,
-    wordPackCodeSeparatorsFromSchemaConfig,
-    wordPackFilePath,
-    wordPacksManifestPath,
-    wordPackTranslatorName,
-} from '@/lib/word-packs';
+    decodeDictPackManifest,
+    dictPacksManifestPath,
+    injectDictPacksIntoSchema,
+} from '@/lib/dict-packs';
 
 const kShiftMask = 1 << 0;
 const kControlMask = 1 << 2;
@@ -156,52 +151,64 @@ export class InputController extends EventEmitter {
         }
     }
 
-    async listEnabledWordPackIds(
+    async listEnabledDictPacks(
         fs: Awaited<ReturnType<typeof getFs>>,
-        schemaId: string,
-        codeSeparators: string
-    ): Promise<string[]> {
-        const manifestPath = wordPacksManifestPath(schemaId);
-        if (await fs.readEntryRaw(manifestPath)) {
-            try {
-                const manifest = decodeWordPackManifest(await fs.readWholeFile(manifestPath));
-                const enabledIds: string[] = [];
-                for (const pack of manifest.packs) {
-                    if (pack.enabled && await fs.readEntryRaw(wordPackFilePath(schemaId, pack.id))) {
-                        await this.normalizeWordPackFile(fs, schemaId, pack.id, codeSeparators);
-                        enabledIds.push(pack.id);
-                    }
-                }
-                return enabledIds;
-            } catch (ex) {
-                console.warn(`Could not read word pack manifest for schema ${schemaId}:`, ex);
-                return [];
-            }
+        schemaId: string
+    ): Promise<ReturnType<typeof decodeDictPackManifest>['packs']> {
+        const manifestPath = dictPacksManifestPath(schemaId);
+        if (!await fs.readEntryRaw(manifestPath)) return [];
+        try {
+            const manifest = decodeDictPackManifest(await fs.readWholeFile(manifestPath));
+            return manifest.packs
+                .filter(pack => pack.enabled);
+        } catch (ex) {
+            console.warn(`Could not read dict pack manifest for schema ${schemaId}:`, ex);
+            return [];
         }
-
-        // Legacy single-pack install path used before word packs had separate metadata.
-        if (await fs.readEntryRaw(customPhraseFilePath(schemaId))) {
-            await this.normalizeWordPackFile(fs, schemaId, 'custom_phrase', codeSeparators);
-            return ['custom_phrase'];
-        }
-        return [];
     }
 
-    async normalizeWordPackFile(
-        fs: Awaited<ReturnType<typeof getFs>>,
+    async compileDictPack(
         schemaId: string,
-        packId: string,
-        codeSeparators: string
-    ): Promise<void> {
-        const path = wordPackFilePath(schemaId, packId);
-        const buffer = await fs.readWholeFile(path);
-        const normalized = normalizeWordPackSourceText(
-            new TextDecoder().decode(buffer),
-            { codeSeparators }
+        packName: string,
+        packDictYaml: string
+    ): Promise<{ ok: boolean; warnings: string[] }> {
+        if (!this.engine) throw new Error("Engine not loaded");
+        const fs = await getFs();
+        const schemaYamlBuffer = await fs.readWholeFile(
+            `/root/${schemaId}/build/${schemaId}.schema.yaml`
         );
-        if (normalized.changed) {
-            await fs.writeWholeFile(path, new TextEncoder().encode(normalized.text));
-        }
+        const schemaYaml = new TextDecoder().decode(schemaYamlBuffer);
+        const schemaConfig = parse(schemaYaml);
+        const baseDictionary: string =
+            (schemaConfig?.translator?.dictionary as string | undefined) ?? schemaId;
+        return await this.engine.compileDictionaryPack({
+            schemaId,
+            schemaConfigYaml: schemaYaml,
+            baseDictionary,
+            packName,
+            packDictYaml,
+        });
+    }
+
+    async classifyDictPackEntries(
+        schemaId: string,
+        packName: string,
+        packDictYaml: string
+    ): Promise<{ ok: boolean; warnings: string[]; entries: Array<{ text: string; code: string; weight: number }> }> {
+        if (!this.engine) throw new Error("Engine not loaded");
+        const fs = await getFs();
+        const schemaYamlBuffer = await fs.readWholeFile(
+            `/root/${schemaId}/build/${schemaId}.schema.yaml`
+        );
+        const schemaYaml = new TextDecoder().decode(schemaYamlBuffer);
+        const schemaConfig = parse(schemaYaml);
+        const baseDictionary: string =
+            (schemaConfig?.translator?.dictionary as string | undefined) ?? schemaId;
+        return await this.engine.collectValidDictionaryEntries({
+            baseDictionary,
+            packName,
+            packDictYaml,
+        });
     }
 
     async loadRimeConfig(settings: ImeSettings): Promise<string> {
@@ -225,22 +232,8 @@ export class InputController extends EventEmitter {
                 schemaConfig.speller.algebra.push(a);
             }
         }
-        const enabledWordPackIds = await this.listEnabledWordPackIds(
-            fs,
-            settings.schema,
-            wordPackCodeSeparatorsFromSchemaConfig(schemaConfig)
-        );
-        if (enabledWordPackIds.length > 0) {
-            if (!schemaConfig.engine) schemaConfig.engine = {};
-            if (!Array.isArray(schemaConfig.engine.translators)) schemaConfig.engine.translators = [];
-            for (const packId of enabledWordPackIds) {
-                const translator = wordPackTranslatorName(packId);
-                if (!schemaConfig.engine.translators.includes(translator)) {
-                    schemaConfig.engine.translators.push(translator);
-                }
-                schemaConfig[packId] = wordPackConfig(packId);
-            }
-        }
+        const enabledDictPacks = await this.listEnabledDictPacks(fs, settings.schema);
+        injectDictPacksIntoSchema(schemaConfig, enabledDictPacks);
         return stringify(schemaConfig);
     }
 
