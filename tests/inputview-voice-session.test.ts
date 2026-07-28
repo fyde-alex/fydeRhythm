@@ -163,6 +163,16 @@ describe('voice session invariants', () => {
     }
   });
 
+  it('only blocks out of an active session', () => {
+    // Same rule as fail: a late permission result must not drag an idle or
+    // already-closed panel into a card the user never asked for.
+    for (const state of kAllStates) {
+      const result = reduce(state, { type: 'block', reason: 'permission' });
+      const active = ['starting', 'listening', 'finalizing'].includes(state.kind);
+      expect(result).toEqual(active ? { kind: 'blocked', reason: 'permission' } : state);
+    }
+  });
+
   it('reports capture only while listening', () => {
     for (const state of kAllStates) {
       expect(isCapturing(state)).toBe(state.kind === 'listening');

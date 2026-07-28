@@ -10,9 +10,11 @@ import type { MicPermission } from './permission';
 
 export type VoiceBlock = 'consent' | 'permission';
 
+/** No 'permission' member, deliberately: a permission problem is recoverable
+ *  and has its own card, so routing it here would offer a retry of something
+ *  that must fail again. It is a `block`, not a `fail`. */
 export type VoiceErrorReason
-  = | 'permission'
-    | 'microphone'
+  = | 'microphone'
     | 'network'
     | 'server'
     | 'unknown';
@@ -45,6 +47,10 @@ export type VoiceEvent
     | { type: 'ready' }
     | { type: 'partial'; pending: string }
     | { type: 'level'; level: number }
+  /** A recoverable obstacle discovered after the session started — the
+   *  microphone prompt was raised into a window that cannot show it, so it was
+   *  dismissed unseen. The user needs the settings route, not a retry. */
+    | { type: 'block'; reason: VoiceBlock }
     | { type: 'stop'; reason: CaptureEnd }
     | { type: 'final' }
     | { type: 'fail'; reason: VoiceErrorReason }
@@ -114,6 +120,9 @@ export function reduce(state: VoiceState, event: VoiceEvent): VoiceState {
 
     case 'final':
       return state.kind === 'finalizing' ? kIdle : state;
+
+    case 'block':
+      return isActive(state) ? { kind: 'blocked', reason: event.reason } : state;
 
     case 'fail':
       return isActive(state) ? { kind: 'error', reason: event.reason } : state;

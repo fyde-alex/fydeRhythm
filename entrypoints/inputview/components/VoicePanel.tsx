@@ -14,7 +14,6 @@ const kErrorMessages: Record<VoiceErrorReason, string> = {
   microphone: 'vk_voice_error_microphone',
   network: 'vk_voice_error_network',
   server: 'vk_voice_error_server',
-  permission: 'vk_voice_error_microphone',
   unknown: 'vk_voice_error_unknown',
 };
 
