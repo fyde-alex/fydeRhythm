@@ -69,11 +69,16 @@ export async function buildFastInputViewState(
     schemaId,
     schemaName: schemaId,
     numericField: numericFieldFor(controller?.context?.type),
+    passwordField: isPasswordField(controller?.context?.type),
   };
 }
 
 export function numericFieldFor(type: string | undefined): NumericFieldKind | null {
   return type === 'number' || type === 'tel' ? type : null;
+}
+
+export function isPasswordField(type: string | undefined): boolean {
+  return type === 'password';
 }
 
 export async function refineInputViewState(
