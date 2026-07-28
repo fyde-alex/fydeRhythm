@@ -9,6 +9,7 @@ import { InputController } from './controller';
 import {
   isPasswordField,
   numericFieldFor,
+  postFieldState,
   postInputViewState,
   postRefinedInputViewState,
   readInputViewSettings,
@@ -194,6 +195,10 @@ export default defineBackground({
           lastNumericField = nf;
           lastPasswordField = password;
           for (const poster of inputViewPosters) {
+            // The security half goes out now; the refined snapshot behind it
+            // waits on reads that can take seconds, and a running dictation
+            // would keep inserting into the newly focused password box.
+            postFieldState(poster, { numericField: nf, passwordField: password });
             void postRefinedInputViewState(self.controller, poster)
               .catch((error: unknown) => reportInputViewError('focusStateChanged', error));
           }
