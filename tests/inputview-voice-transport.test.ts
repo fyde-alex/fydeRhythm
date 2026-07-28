@@ -260,6 +260,31 @@ describe('voice transport', () => {
     expect(socket.sent).toHaveLength(before);
   });
 
+  it('takes the header rule down as soon as the handshake is over', async () => {
+    // Waiting for close() leaves the rule installed whenever the far end closes
+    // first: `closed` is set by then and close() returns early. Dynamic rules
+    // survive restarts, so that one is permanent.
+    const updateDynamicRules = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('chrome', { ...globalThis.chrome, declarativeNetRequest: { updateDynamicRules } });
+
+    const { socket, events } = harness();
+    socket.onopen?.call(null, {});
+    await vi.waitUntil(() => events.includes('ready'));
+
+    expect(updateDynamicRules).toHaveBeenCalledWith({ removeRuleIds: [kHeaderRuleId] });
+  });
+
+  it('takes it down too when the far end closes first', async () => {
+    const updateDynamicRules = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('chrome', { ...globalThis.chrome, declarativeNetRequest: { updateDynamicRules } });
+
+    const { socket } = harness();
+    socket.onclose?.call(null, {});
+    await vi.waitUntil(() => updateDynamicRules.mock.calls.length > 0);
+
+    expect(updateDynamicRules).toHaveBeenCalledWith({ removeRuleIds: [kHeaderRuleId] });
+  });
+
   it('takes the header rule down when the session ends', async () => {
     // Dynamic rules survive restarts, so a rule left installed is a standing
     // offer of our credentials for every future handshake — the headers are

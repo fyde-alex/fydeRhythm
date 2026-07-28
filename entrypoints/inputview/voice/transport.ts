@@ -216,6 +216,11 @@ export function openTransport(options: TransportOptions): Transport {
       if (closed) return;
       socket.send(frame);
       opened();
+      // The headers were needed for the handshake, which is over. Waiting for
+      // close() to remove the rule leaves it installed whenever the far end
+      // closes first — `closed` is already set by then, so close() returns
+      // early — and dynamic rules survive restarts.
+      void removeHeaderRule();
       callbacks.onReady();
     })().catch((error: unknown) => {
       failed(error instanceof Error ? error : new Error(String(error)));
@@ -250,6 +255,8 @@ export function openTransport(options: TransportOptions): Transport {
   socket.onclose = () => {
     if (closed) return;
     closed = true;
+    failed(new Error('closed'));
+    void removeHeaderRule();
     callbacks.onClosed();
   };
 
