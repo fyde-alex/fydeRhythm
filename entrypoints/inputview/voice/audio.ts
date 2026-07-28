@@ -1,0 +1,135 @@
+// Microphone capture: raw 16 kHz mono PCM, batched for the network.
+//
+// Every constant here was measured on device by the voice probe, not chosen:
+// the microphone reports 48 kHz, the graph runs at 16 kHz, and the browser
+// resamples in between — so no resampler is written here.
+
+import {
+  advance,
+  type CapturePolicy,
+  type CaptureProgress,
+  type CaptureStop,
+  kDefaultPolicy,
+  kInitialProgress,
+} from './capture-policy';
+import { micPermission } from './permission';
+
+/** Batch size the worklet posts: 3200 samples at 16 kHz. Matches the packet
+ *  size the API doc calls optimal for bidirectional streaming. */
+const kBatchMs = 200;
+const kSampleRate = 16000;
+const kWorkletUrl = '/voice-pcm-worklet.js';
+const kProcessor = 'pcm-collector';
+
+/** Why capture ended. 'caller' is stop() — the panel closing, the keyboard
+ *  being dismissed, the user tapping stop. */
+export type CaptureEnd = Exclude<CaptureStop, null> | 'caller' | 'error';
+
+export interface CaptureCallbacks {
+  /** One ~100 ms batch of little-endian int16 PCM, ready for the socket. */
+  onBatch: (pcm: Int16Array) => void;
+  /** Batch loudness, for the panel's level meter. */
+  onLevel: (rms: number) => void;
+  onEnd: (reason: CaptureEnd, error?: Error) => void;
+}
+
+export interface CaptureHandle {
+  stop: () => Promise<void>;
+}
+
+/** Thrown instead of calling getUserMedia when the grant is missing, so the
+ *  panel can route to the options page rather than render a generic failure.
+ *  See permission.ts for why a speculative call is the wrong move. */
+export class MicPermissionError extends Error {
+  constructor(readonly state: string) {
+    super(`microphone permission is "${state}"`);
+    this.name = 'MicPermissionError';
+  }
+}
+
+export async function startCapture(
+  callbacks: CaptureCallbacks,
+  policy: CapturePolicy = kDefaultPolicy,
+): Promise<CaptureHandle> {
+  const permission = await micPermission();
+  if (permission !== 'granted' && permission !== 'unknown') {
+    throw new MicPermissionError(permission);
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+
+  let context: AudioContext | null = null;
+  try {
+    context = new AudioContext({ sampleRate: kSampleRate });
+    await context.audioWorklet.addModule(kWorkletUrl);
+
+    const node = new AudioWorkletNode(context, kProcessor);
+    const source = context.createMediaStreamSource(stream);
+    // Source → worklet and no further. Connecting the worklet to the context
+    // destination would play the microphone back through the speakers; the
+    // graph is pulled by the media stream source without it, which the device
+    // probe confirmed by receiving batches from exactly this wiring.
+    source.connect(node);
+
+    let progress: CaptureProgress = kInitialProgress;
+    let ended = false;
+
+    // The worklet only posts a full batch, so up to 200 ms — the end of the
+    // last word — is still sitting in its buffer when capture stops. Ask for it
+    // and wait: port messages are tasks, so unhooking first would lose it, and
+    // the ordinary handler drops anything arriving after `ended`.
+    const flushTail = () => new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        node.port.onmessage = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, 200);
+      node.port.onmessage = (event: MessageEvent<{ pcm: Int16Array; final?: boolean }>) => {
+        if (event.data.pcm.length) callbacks.onBatch(event.data.pcm);
+        // Only the acknowledgement ends the wait. A full batch can complete in
+        // the gap between asking and being answered, and treating that as the
+        // answer would unhook before the tail — losing exactly the audio this
+        // exists to save.
+        if (event.data.final) finish();
+      };
+      node.port.postMessage('flush');
+    });
+
+    const teardown = async () => {
+      await flushTail();
+      source.disconnect();
+      node.disconnect();
+      // Releasing the tracks is what turns off the system recording indicator.
+      stream.getTracks().forEach(track => track.stop());
+      await context?.close();
+    };
+
+    const end = (reason: CaptureEnd, error?: Error) => {
+      if (ended) return;
+      ended = true;
+      void teardown().finally(() => callbacks.onEnd(reason, error));
+    };
+
+    node.port.onmessage = (event: MessageEvent<{ pcm: Int16Array; rms: number }>) => {
+      if (ended) return;
+      const { pcm, rms } = event.data;
+
+      callbacks.onLevel(rms);
+      callbacks.onBatch(pcm);
+
+      const result = advance(progress, { rms, durationMs: kBatchMs }, policy);
+      progress = result.progress;
+      if (result.stop) end(result.stop);
+    };
+
+    return { stop: async () => { end('caller'); } };
+  }
+  catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    await context?.close();
+    throw error;
+  }
+}
