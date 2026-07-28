@@ -56,15 +56,34 @@ export async function startCapture(
     throw new MicPermissionError(permission);
   }
 
+  // The worklet loads BEFORE the microphone opens. Reversed, a caller that
+  // gives up while addModule is still resolving has no handle to stop with —
+  // and the stream is already live, so the microphone stays on with nothing
+  // holding it.
+  const context = new AudioContext({ sampleRate: kSampleRate });
+  try {
+    await context.audioWorklet.addModule(kWorkletUrl);
+  }
+  catch (error) {
+    await context.close();
+    throw error;
+  }
+
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  }).catch(async (error: unknown) => {
+    await context.close();
+    // An IME window cannot show a permission bubble, so a prompt raised here is
+    // dismissed unseen. Reporting it as a permission problem is what routes the
+    // user to the page that CAN ask — anything else leaves a button that does
+    // nothing with no way to find out why.
+    if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      throw new MicPermissionError('prompt');
+    }
+    throw error;
   });
 
-  let context: AudioContext | null = null;
   try {
-    context = new AudioContext({ sampleRate: kSampleRate });
-    await context.audioWorklet.addModule(kWorkletUrl);
-
     const node = new AudioWorkletNode(context, kProcessor);
     const source = context.createMediaStreamSource(stream);
     // Source → worklet and no further. Connecting the worklet to the context
@@ -75,6 +94,14 @@ export async function startCapture(
 
     let progress: CaptureProgress = kInitialProgress;
     let ended = false;
+
+    // The batch-counted ceiling only advances while batches arrive, which was
+    // the point — a throttled page should be bounded by audio captured, not by
+    // wall time. But it also means a worklet that stops producing stops the
+    // clock, and the microphone then stays open with nothing counting. This is
+    // the backstop for that: generous, because it must never cut short a
+    // session the batch counter is still measuring correctly.
+    const deadline = setTimeout(() => end('timeout'), policy.maxSessionMs * 2);
 
     // The worklet only posts a full batch, so up to 200 ms — the end of the
     // last word — is still sitting in its buffer when capture stops. Ask for it
@@ -99,12 +126,13 @@ export async function startCapture(
     });
 
     const teardown = async () => {
+      clearTimeout(deadline);
       await flushTail();
       source.disconnect();
       node.disconnect();
       // Releasing the tracks is what turns off the system recording indicator.
       stream.getTracks().forEach(track => track.stop());
-      await context?.close();
+      await context.close();
     };
 
     const end = (reason: CaptureEnd, error?: Error) => {
@@ -112,6 +140,10 @@ export async function startCapture(
       ended = true;
       void teardown().finally(() => callbacks.onEnd(reason, error));
     };
+
+    // A processor that throws is gone: no further batches, so neither the
+    // silence rule nor the ceiling can ever fire.
+    node.onprocessorerror = () => end('error', new Error('audio worklet failed'));
 
     node.port.onmessage = (event: MessageEvent<{ pcm: Int16Array; rms: number }>) => {
       if (ended) return;
@@ -129,7 +161,7 @@ export async function startCapture(
   }
   catch (error) {
     stream.getTracks().forEach(track => track.stop());
-    await context?.close();
+    await context.close();
     throw error;
   }
 }
