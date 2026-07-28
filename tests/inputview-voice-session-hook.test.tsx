@@ -10,7 +10,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CaptureCallbacks, CaptureHandle } from '../entrypoints/inputview/voice/audio';
-import { startCapture } from '../entrypoints/inputview/voice/audio';
+import { MicPermissionError, startCapture } from '../entrypoints/inputview/voice/audio';
 import { readCredentials } from '../entrypoints/inputview/voice/credentials';
 import { micPermission, watchMicPermission } from '../entrypoints/inputview/voice/permission';
 import { installHeaderRule, openTransport, type TransportCallbacks } from '../entrypoints/inputview/voice/transport';
@@ -50,7 +50,7 @@ function deferred<T>() {
 }
 
 const stop = vi.fn(() => Promise.resolve());
-const sendAudio = vi.fn(() => Promise.resolve());
+const sendAudio = vi.fn<(pcm: Int16Array, last?: boolean) => Promise<void>>(() => Promise.resolve());
 const closeTransport = vi.fn();
 
 let captured: CaptureCallbacks;
@@ -172,6 +172,63 @@ describe('the first generation check', () => {
   });
 });
 
+describe('an unqueryable permission state', () => {
+  it('starts normally when getUserMedia succeeds', async () => {
+    // unknown means the Permissions API could not answer, not that permission
+    // is missing. Blocking here would make voice permanently unreachable on any
+    // build where that query is unavailable — and going to settings would not
+    // change the answer, so the user could never get out.
+    vi.mocked(micPermission).mockResolvedValue('unknown');
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    expect(startCapture).toHaveBeenCalledOnce();
+    expect(result.current.state.kind).toBe('listening');
+  });
+
+  it('routes a dismissed prompt to the settings card, not to a retry', async () => {
+    // The prompt is raised into a window that cannot show it. A generic error
+    // card offers a retry that must fail the same way; the settings card leads
+    // to the page that can actually ask.
+    vi.mocked(micPermission).mockResolvedValue('unknown');
+    vi.mocked(startCapture).mockRejectedValue(new MicPermissionError('prompt'));
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    expect(result.current.state).toEqual({ kind: 'blocked', reason: 'permission' });
+  });
+
+  it('reports a genuinely unusable microphone as an error', async () => {
+    // NotFoundError, NotReadableError, AbortError: the device really is
+    // unavailable, and retrying is a reasonable thing to offer.
+    vi.mocked(micPermission).mockResolvedValue('unknown');
+    vi.mocked(startCapture).mockRejectedValue(new DOMException('gone', 'NotFoundError'));
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    expect(result.current.state).toEqual({ kind: 'error', reason: 'microphone' });
+  });
+});
+
+describe('a known-missing permission', () => {
+  it('never reaches getUserMedia', async () => {
+    for (const permission of ['prompt', 'denied'] as const) {
+      vi.mocked(startCapture).mockClear();
+      vi.mocked(micPermission).mockResolvedValue(permission);
+
+      const { result, unmount } = setup();
+      await settled(() => { result.current.open(); });
+
+      expect(result.current.state).toEqual({ kind: 'blocked', reason: 'permission' });
+      expect(startCapture).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+});
+
 describe('consent', () => {
   it('starts on the first press, without asking again', async () => {
     // onConsentGiven only schedules the App's state update, so the options ref
@@ -185,6 +242,59 @@ describe('consent', () => {
 
     expect(onConsentGiven).toHaveBeenCalledOnce();
     expect(result.current.state.kind).toBe('listening');
+  });
+});
+
+describe('ordering across the readiness boundary', () => {
+  it('keeps one backlog until the socket is ready', async () => {
+    // The transport exists from the moment the socket starts connecting, so
+    // switching to it on assignment would put newer audio — and a stop's final
+    // packet — ahead of everything captured before it.
+    const rule = deferred<void>();
+    vi.mocked(installHeaderRule).mockReturnValue(rule.promise);
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+    act(() => { captured.onBatch(new Int16Array([1])); });
+
+    await act(async () => {
+      rule.settle();
+      await rule.promise;
+    });
+    // The transport is assigned but the handshake has not finished.
+    act(() => { captured.onBatch(new Int16Array([2])); });
+    expect(sendAudio).not.toHaveBeenCalled();
+
+    act(() => { transportCallbacks.onReady(); });
+    const order = sendAudio.mock.calls.map(([pcm]) => pcm[0]);
+    expect(order).toEqual([1, 2]);
+  });
+});
+
+describe('an empty server packet', () => {
+  it('means nothing changed, not that the transcript is empty', async () => {
+    // bigmodel_async only sends a packet when something changed. Reading an
+    // empty one as an empty transcript blanks the panel mid-sentence.
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+    act(() => { transportCallbacks.onReady(); });
+
+    act(() => { transportCallbacks.onResult({ utterances: [{ text: '说了一半' }] }, false); });
+    expect(result.current.state).toMatchObject({ pending: '说了一半' });
+
+    act(() => { transportCallbacks.onResult(null, false); });
+    expect(result.current.state).toMatchObject({ pending: '说了一半' });
+  });
+
+  it('does not discard the tail when the final packet is empty', async () => {
+    const { result, onCommit } = setup();
+    await settled(() => { result.current.open(); });
+    act(() => { transportCallbacks.onReady(); });
+    act(() => { transportCallbacks.onResult({ utterances: [{ text: '最后半句' }] }, false); });
+
+    // The flush must work from the last snapshot, not from the empty packet.
+    act(() => { transportCallbacks.onResult(null, true); });
+    expect(onCommit).toHaveBeenCalledWith('最后半句');
   });
 });
 
@@ -209,7 +319,6 @@ describe('stopping before the socket is up', () => {
     act(() => { transportCallbacks.onReady(); });
 
     await waitFor(() => expect(sendAudio).toHaveBeenCalled());
-    const [, last] = vi.mocked(sendAudio).mock.calls.at(-1) as unknown as [Int16Array, boolean];
-    expect(last).toBe(true);
+    expect(sendAudio.mock.calls.at(-1)?.[1]).toBe(true);
   });
 });

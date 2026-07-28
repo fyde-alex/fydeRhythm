@@ -12,6 +12,7 @@ import { advanceCommit, type CommitState, kInitialCommit } from './commit-cursor
 import { readCredentials } from './credentials';
 import { pushLevel } from './panel-model';
 import { micPermission, watchMicPermission } from './permission';
+import type { AsrUtterance } from './protocol';
 import { kIdle, reduce, type VoiceEvent, type VoiceGate, type VoiceState } from './session';
 import { installHeaderRule, newSessionIds, openTransport, type Transport } from './transport';
 
@@ -43,11 +44,20 @@ export function useVoiceSession(options: VoiceSessionOptions) {
   const capture = useRef<CaptureHandle | null>(null);
   const transport = useRef<Transport | null>(null);
   const cursor = useRef<CommitState>(kInitialCommit);
+  /** The last cumulative utterance list the server sent. bigmodel_async only
+   *  emits a packet when something CHANGED, so an empty one means "no change" —
+   *  reading it as "the transcript is now empty" would blank the panel, and on
+   *  the final packet would discard the tail that was about to be flushed. */
+  const snapshot = useRef<AsrUtterance[] | undefined>(undefined);
   /** Characters already inserted this session; gates the safe auto-retry. */
   const committed = useRef(0);
   const retried = useRef(0);
-  /** Audio captured before the socket was ready, replayed in order once it is. */
+  /** Audio captured before the socket was ready, replayed in order once it is.
+   *  Everything goes here until onReady drains it: the transport exists from the
+   *  moment the socket starts connecting, so switching to it on assignment would
+   *  put newer audio — and a stop's final packet — ahead of this backlog. */
   const queued = useRef<Int16Array[]>([]);
+  const ready = useRef(false);
   /** Stop requested before the transport existed, so the final packet — the one
    *  that makes the server emit its last sentence — is not silently dropped. */
   const endPending = useRef(false);
@@ -76,7 +86,9 @@ export function useVoiceSession(options: VoiceSessionOptions) {
     transport.current?.close();
     transport.current = null;
     cursor.current = kInitialCommit;
+    snapshot.current = undefined;
     queued.current = [];
+    ready.current = false;
     endPending.current = false;
     setElapsedMs(0);
     setLevels([]);
@@ -113,7 +125,7 @@ export function useVoiceSession(options: VoiceSessionOptions) {
       const handle = await startCapture({
         onBatch: (pcm) => {
           if (!current$()) return;
-          if (transport.current) void transport.current.sendAudio(pcm);
+          if (ready.current) void transport.current?.sendAudio(pcm);
           else queued.current.push(pcm);
         },
         onLevel: (rms) => {
@@ -133,7 +145,7 @@ export function useVoiceSession(options: VoiceSessionOptions) {
           // Flush the server: an empty final packet is what makes it emit the
           // last definite sentence rather than waiting for more audio. If the
           // transport is not up yet, remember to send it once it is.
-          if (transport.current) void transport.current.sendAudio(new Int16Array(0), true);
+          if (ready.current) void transport.current?.sendAudio(new Int16Array(0), true);
           else endPending.current = true;
           dispatch({ type: 'stop', reason });
         },
@@ -161,6 +173,7 @@ export function useVoiceSession(options: VoiceSessionOptions) {
             // ahead of whatever the microphone produces next.
             for (const pcm of queued.current) void transport.current?.sendAudio(pcm);
             queued.current = [];
+            ready.current = true;
             // A stop that arrived before the socket did.
             if (endPending.current) {
               endPending.current = false;
@@ -169,7 +182,9 @@ export function useVoiceSession(options: VoiceSessionOptions) {
           },
           onResult: (result, last) => {
             if (!current$()) return;
-            const outcome = advanceCommit(cursor.current, result?.utterances, { flush: last });
+            if (result?.utterances) snapshot.current = result.utterances;
+            else if (!last) return;
+            const outcome = advanceCommit(cursor.current, snapshot.current, { flush: last });
             cursor.current = outcome.state;
             if (outcome.commit) {
               committed.current += outcome.commit.length;
@@ -210,10 +225,16 @@ export function useVoiceSession(options: VoiceSessionOptions) {
     catch (error) {
       if (!current$()) return;
       teardown();
-      dispatch({
-        type: 'fail',
-        reason: error instanceof MicPermissionError ? 'permission' : 'microphone',
-      });
+      // A prompt raised into an IME window is dismissed unseen, so this is not
+      // a broken device and a retry would fail identically. It routes to the
+      // options page — the only place that can actually ask.
+      if (error instanceof MicPermissionError) {
+        dispatch({ type: 'block', reason: 'permission' });
+        return;
+      }
+      // NotFoundError, NotReadableError, AbortError: the microphone really is
+      // unusable, and retrying is a reasonable thing to offer.
+      dispatch({ type: 'fail', reason: 'microphone' });
     }
   }, [dispatch, teardown]);
 
