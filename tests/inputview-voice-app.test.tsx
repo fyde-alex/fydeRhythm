@@ -44,6 +44,8 @@ vi.mock('../entrypoints/inputview/chrome-shim', () => ({
 // tests are about the other three conditions.
 vi.mock('../entrypoints/inputview/voice/credentials', () => ({
   readCredentials: () => ({ apiKey: 'k', resourceId: 'r' }),
+  hydrateCredentials: async () => {},
+  watchCredentials: () => () => {},
 }));
 vi.mock('../entrypoints/inputview/voice/settings', async original => ({
   ...(await original<object>()),

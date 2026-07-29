@@ -32,8 +32,8 @@ import type { ScriptId } from '@/lib/shared-types';
 const kSupportedScripts: ReadonlySet<ScriptId> = new Set<ScriptId>(['zh']);
 
 export interface VoiceAvailability {
-  /** The build carries Volcano credentials. Absent in any build made without
-   *  .env — CI, a release — which is what keeps voice out of them entirely. */
+  /** Credentials exist — the user's stored key or one baked in at build time.
+   *  A keyless build ships the voice code but never offers the button. */
   configured: boolean;
   /** The options-page switch. */
   enabled: boolean;
