@@ -13,7 +13,7 @@ import type { CaptureCallbacks, CaptureHandle } from '../entrypoints/inputview/v
 import { MicPermissionError, startCapture } from '../entrypoints/inputview/voice/audio';
 import { readCredentials } from '../entrypoints/inputview/voice/credentials';
 import { micPermission, watchMicPermission } from '../entrypoints/inputview/voice/permission';
-import { installHeaderRule, openTransport, type TransportCallbacks } from '../entrypoints/inputview/voice/transport';
+import { installHeaderRule, openTransport, removeHeaderRule, type TransportCallbacks } from '../entrypoints/inputview/voice/transport';
 import { useVoiceSession } from '../entrypoints/inputview/voice/use-voice-session';
 
 vi.mock('../entrypoints/inputview/voice/audio', async original => ({
@@ -28,6 +28,7 @@ vi.mock('../entrypoints/inputview/voice/permission', () => ({
 vi.mock('../entrypoints/inputview/voice/transport', async original => ({
   ...(await original<object>()),
   installHeaderRule: vi.fn(),
+  removeHeaderRule: vi.fn(),
   openTransport: vi.fn(),
   newSessionIds: () => ({ requestId: 'r', connectId: 'c' }),
 }));
@@ -72,7 +73,8 @@ beforeEach(() => {
   vi.mocked(readCredentials).mockReturnValue({ apiKey: 'k', resourceId: 'r' });
   vi.mocked(micPermission).mockResolvedValue('granted');
   vi.mocked(watchMicPermission).mockReturnValue(() => {});
-  vi.mocked(installHeaderRule).mockResolvedValue(42);
+  vi.mocked(installHeaderRule).mockResolvedValue(1);
+  vi.mocked(removeHeaderRule).mockResolvedValue(undefined);
   vi.mocked(startCapture).mockImplementation((callbacks) => {
     captured = callbacks;
     return Promise.resolve({ stop } as CaptureHandle);
@@ -126,6 +128,25 @@ describe('a session abandoned while it was still starting', () => {
     expect(result.current.state).toEqual({ kind: 'idle' });
   });
 
+  it('tells a capture still being acquired that its panel has gone', async () => {
+    // startCapture has awaits of its own — the worklet load, getUserMedia —
+    // and a close during them is only visible through the polled signal. The
+    // hook's own check runs after the handle returns, which is after the
+    // microphone is already on.
+    const handle = deferred<CaptureHandle>();
+    vi.mocked(startCapture).mockImplementation((callbacks) => {
+      captured = callbacks;
+      return handle.promise;
+    });
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+    expect(captured.cancelled?.()).toBe(false);
+
+    act(() => { result.current.close(); });
+    expect(captured.cancelled?.()).toBe(true);
+  });
+
   it('ignores a stale capture ending after a new session began', async () => {
     const { result } = setup();
     await settled(() => { result.current.open(); });
@@ -142,6 +163,35 @@ describe('a session abandoned while it was still starting', () => {
 });
 
 describe('the first generation check', () => {
+  it('takes the credential rule back down when it abandons an attempt', async () => {
+    // Dynamic rules survive restarts, and the removal carries the install's own
+    // token so a late abandon cannot take down a newer session's rule.
+    const rule = deferred<number>();
+    vi.mocked(installHeaderRule).mockReturnValue(rule.promise);
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+    act(() => { result.current.close(); });
+    await act(async () => {
+      rule.settle(7);
+      await rule.promise;
+    });
+
+    expect(removeHeaderRule).toHaveBeenCalledWith(7);
+  });
+
+  it('hands the transport the token of the rule it was opened with', async () => {
+    // The transport removes the rule itself once the handshake is over, and it
+    // shares rule id 1 with every other session — untokenised, an outlived
+    // socket takes down whichever rule is installed by the time it notices.
+    vi.mocked(installHeaderRule).mockResolvedValue(42);
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    expect(openTransport).toHaveBeenCalledWith(expect.objectContaining({ headerRuleToken: 42 }));
+  });
+
   it('abandons an attempt whose header rule finished after the panel closed', async () => {
     // The rule is installed and the socket opened between two awaits; without a
     // check here the transport is created behind a closed panel and stays open.
@@ -153,12 +203,23 @@ describe('the first generation check', () => {
     act(() => { result.current.close(); });
 
     await act(async () => {
-      rule.settle(7);
+      rule.settle(1);
       await rule.promise;
     });
 
     expect(openTransport).not.toHaveBeenCalled();
     expect(result.current.state).toEqual({ kind: 'idle' });
+  });
+
+  it('does not blame the microphone for a failure past capture', async () => {
+    // The catch spans the header-rule install and the socket; capture already
+    // succeeded there, so the failure is a connection problem, not the mic's.
+    vi.mocked(installHeaderRule).mockRejectedValue(new Error('rules api failed'));
+
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    expect(result.current.state).toEqual({ kind: 'error', reason: 'network' });
   });
 
   it('stops the microphone it had already opened when the panel closed', async () => {
@@ -258,7 +319,7 @@ describe('ordering across the readiness boundary', () => {
     act(() => { captured.onBatch(new Int16Array([1])); });
 
     await act(async () => {
-      rule.settle(7);
+      rule.settle(1);
       await rule.promise;
     });
     // The transport is assigned but the handshake has not finished.
@@ -313,7 +374,7 @@ describe('stopping before the socket is up', () => {
     expect(sendAudio).not.toHaveBeenCalled();
 
     await act(async () => {
-      rule.settle(7);
+      rule.settle(1);
       await rule.promise;
     });
     act(() => { transportCallbacks.onReady(); });

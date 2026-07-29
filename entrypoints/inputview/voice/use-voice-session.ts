@@ -235,6 +235,7 @@ export function useVoiceSession(options: VoiceSessionOptions) {
       // A failure here leaves no transport for teardown to close the rule with.
       if (rule !== undefined) void removeHeaderRule(rule);
       if (!current$()) return;
+      const captureBegan = capture.current !== null;
       teardown();
       // A prompt raised into an IME window is dismissed unseen, so this is not
       // a broken device and a retry would fail identically. It routes to the
@@ -244,8 +245,9 @@ export function useVoiceSession(options: VoiceSessionOptions) {
         return;
       }
       // NotFoundError, NotReadableError, AbortError: the microphone really is
-      // unusable, and retrying is a reasonable thing to offer.
-      dispatch({ type: 'fail', reason: 'microphone' });
+      // unusable, and retrying is a reasonable thing to offer. A failure past
+      // capture — the header rule, the socket — is not the microphone's fault.
+      dispatch({ type: 'fail', reason: captureBegan ? 'network' : 'microphone' });
     }
   }, [dispatch, teardown]);
 
