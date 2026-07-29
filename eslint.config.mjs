@@ -145,13 +145,16 @@ export default tseslint.config(
   },
   {
     // Vitest test-quality rules (stray .only, disabled tests, invalid expect).
-    files: ['tests/**/*.ts'],
+    files: ['tests/**/*.{ts,tsx}'],
     ...vitest.configs.recommended,
     rules: {
       ...vitest.configs.recommended.rules,
       // Asserting a discriminant then narrowing with `if (x.kind === ...)` to
       // reach variant fields is a safe TS idiom, not a vacuous conditional.
       'vitest/no-conditional-expect': 'off',
+      // expect(value, message) — the message names the loop iteration that
+      // failed, which assertions inside for-of loops depend on.
+      'vitest/valid-expect': ['error', { maxArgs: 2 }],
     },
   },
   {
