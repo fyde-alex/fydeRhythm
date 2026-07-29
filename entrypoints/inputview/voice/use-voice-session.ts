@@ -123,6 +123,9 @@ export function useVoiceSession(options: VoiceSessionOptions) {
       // is audio the user already spoke — waiting for the socket first clips
       // their opening words. Packets queue locally until the socket is up.
       const handle = await startCapture({
+        // Capture setup awaits too, and only this lets it stop before the
+        // microphone is opened for a panel that has already gone.
+        cancelled: () => !current$(),
         onBatch: (pcm) => {
           if (!current$()) return;
           if (ready.current) void transport.current?.sendAudio(pcm);

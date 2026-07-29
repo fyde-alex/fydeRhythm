@@ -31,6 +31,11 @@ export interface CaptureCallbacks {
   /** Batch loudness, for the panel's level meter. */
   onLevel: (rms: number) => void;
   onEnd: (reason: CaptureEnd, error?: Error) => void;
+  /** Polled between setup's awaits. Once it answers true the microphone is not
+   *  opened — or, if getUserMedia already resolved, is released at once — and
+   *  startCapture rejects. Without it a caller that gave up mid-setup cannot
+   *  act until the handle returns, which is after the light is already on. */
+  cancelled?: () => boolean;
 }
 
 export interface CaptureHandle {
@@ -55,6 +60,7 @@ export async function startCapture(
   if (permission !== 'granted' && permission !== 'unknown') {
     throw new MicPermissionError(permission);
   }
+  if (callbacks.cancelled?.()) throw new Error('capture cancelled');
 
   // The worklet loads BEFORE the microphone opens. Reversed, a caller that
   // gives up while addModule is still resolving has no handle to stop with —
@@ -67,6 +73,10 @@ export async function startCapture(
   catch (error) {
     await context.close();
     throw error;
+  }
+  if (callbacks.cancelled?.()) {
+    await context.close();
+    throw new Error('capture cancelled');
   }
 
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -82,8 +92,11 @@ export async function startCapture(
     }
     throw error;
   });
-
   try {
+    // A cancellation during getUserMedia cannot be prevented, only made right:
+    // the microphone just opened for nobody, so release it before anything else.
+    if (callbacks.cancelled?.()) throw new Error('capture cancelled');
+
     const node = new AudioWorkletNode(context, kProcessor);
     const source = context.createMediaStreamSource(stream);
     // Source → worklet and no further. Connecting the worklet to the context
@@ -95,13 +108,10 @@ export async function startCapture(
     let progress: CaptureProgress = kInitialProgress;
     let ended = false;
 
-    // The batch-counted ceiling only advances while batches arrive, which was
-    // the point — a throttled page should be bounded by audio captured, not by
-    // wall time. But it also means a worklet that stops producing stops the
-    // clock, and the microphone then stays open with nothing counting. This is
-    // the backstop for that: generous, because it must never cut short a
-    // session the batch counter is still measuring correctly.
-    const deadline = setTimeout(() => end('timeout'), policy.maxSessionMs * 2);
+    // The batch-counted ceiling stops advancing when the worklet stalls, so the
+    // same number also bounds wall time: it limits how long the microphone may
+    // be open, not how much audio is collected.
+    const deadline = setTimeout(() => end('timeout'), policy.maxSessionMs);
 
     // The worklet only posts a full batch, so up to 200 ms — the end of the
     // last word — is still sitting in its buffer when capture stops. Ask for it
