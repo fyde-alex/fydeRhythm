@@ -524,5 +524,8 @@
   },
   "voice_input_langs": {
     "message": "Mandarin and English, plus Cantonese, Shanghainese, Hokkien and Sichuanese."
+  },
+  "voice_mic_choose": {
+    "message": "Turning it on asks the browser for the microphone — choose “Allow on every visit”."
   }
 }

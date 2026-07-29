@@ -91,6 +91,14 @@ export function VoiceSection({ enabled, onChange }: {
             <Box sx={{ mt: 0.5, fontSize: '12px', color: 'text.disabled', maxWidth: 560 }}>
               {$$('voice_input_langs')}
             </Box>
+            {/* Before the prompt, not after it fails: "allow this time" stops
+                working the moment this page closes. A denied origin gets no
+                prompt at all, so the advice would be unfollowable there. */}
+            {!enabled && (mic === 'prompt' || mic === 'unknown') && (
+              <Box sx={{ mt: 0.5, fontSize: '12px', color: 'text.disabled', maxWidth: 560 }}>
+                {$$('voice_mic_choose')}
+              </Box>
+            )}
           </Box>
           <Switch
             checked={enabled}
