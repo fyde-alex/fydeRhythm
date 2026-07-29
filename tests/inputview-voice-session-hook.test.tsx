@@ -72,7 +72,7 @@ beforeEach(() => {
   vi.mocked(readCredentials).mockReturnValue({ apiKey: 'k', resourceId: 'r' });
   vi.mocked(micPermission).mockResolvedValue('granted');
   vi.mocked(watchMicPermission).mockReturnValue(() => {});
-  vi.mocked(installHeaderRule).mockResolvedValue(undefined);
+  vi.mocked(installHeaderRule).mockResolvedValue(42);
   vi.mocked(startCapture).mockImplementation((callbacks) => {
     captured = callbacks;
     return Promise.resolve({ stop } as CaptureHandle);
@@ -145,7 +145,7 @@ describe('the first generation check', () => {
   it('abandons an attempt whose header rule finished after the panel closed', async () => {
     // The rule is installed and the socket opened between two awaits; without a
     // check here the transport is created behind a closed panel and stays open.
-    const rule = deferred<void>();
+    const rule = deferred<number>();
     vi.mocked(installHeaderRule).mockReturnValue(rule.promise);
 
     const { result } = setup();
@@ -153,7 +153,7 @@ describe('the first generation check', () => {
     act(() => { result.current.close(); });
 
     await act(async () => {
-      rule.settle();
+      rule.settle(7);
       await rule.promise;
     });
 
@@ -250,7 +250,7 @@ describe('ordering across the readiness boundary', () => {
     // The transport exists from the moment the socket starts connecting, so
     // switching to it on assignment would put newer audio — and a stop's final
     // packet — ahead of everything captured before it.
-    const rule = deferred<void>();
+    const rule = deferred<number>();
     vi.mocked(installHeaderRule).mockReturnValue(rule.promise);
 
     const { result } = setup();
@@ -258,7 +258,7 @@ describe('ordering across the readiness boundary', () => {
     act(() => { captured.onBatch(new Int16Array([1])); });
 
     await act(async () => {
-      rule.settle();
+      rule.settle(7);
       await rule.promise;
     });
     // The transport is assigned but the handshake has not finished.
@@ -300,7 +300,7 @@ describe('an empty server packet', () => {
 
 describe('stopping before the socket is up', () => {
   it('still tells the server to finalise once it connects', async () => {
-    const rule = deferred<void>();
+    const rule = deferred<number>();
     vi.mocked(installHeaderRule).mockReturnValue(rule.promise);
 
     const { result } = setup();
@@ -313,7 +313,7 @@ describe('stopping before the socket is up', () => {
     expect(sendAudio).not.toHaveBeenCalled();
 
     await act(async () => {
-      rule.settle();
+      rule.settle(7);
       await rule.promise;
     });
     act(() => { transportCallbacks.onReady(); });

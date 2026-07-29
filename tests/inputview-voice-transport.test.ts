@@ -14,9 +14,11 @@ import {
   buildSessionParams,
   errorReasonFor,
   headerRule,
+  installHeaderRule,
   kEndpointHost,
   kHeaderRuleId,
   openTransport,
+  removeHeaderRule,
   type SocketLike,
   type TransportCallbacks,
 } from '../entrypoints/inputview/voice/transport';
@@ -309,5 +311,69 @@ describe('voice transport', () => {
     const { socket, events } = harness();
     socket.onclose?.call(null, {});
     expect(events).toEqual(['closed']);
+  });
+
+  it('lets only the latest install take the rule down by token', async () => {
+    // Every session shares rule id 1. An attempt abandoned during its install
+    // resolves late, and "its" rule is by then the one a newer session just
+    // put up for its own handshake — an unconditional removal strips that
+    // handshake of its credentials.
+    const updateDynamicRules = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('chrome', { ...globalThis.chrome, declarativeNetRequest: { updateDynamicRules } });
+
+    const stale = await installHeaderRule(kCredentials, { requestId: 'a', connectId: 'a' });
+    const fresh = await installHeaderRule(kCredentials, { requestId: 'b', connectId: 'b' });
+    updateDynamicRules.mockClear();
+
+    await removeHeaderRule(stale);
+    expect(updateDynamicRules).not.toHaveBeenCalled();
+
+    await removeHeaderRule(fresh);
+    expect(updateDynamicRules).toHaveBeenCalledWith({ removeRuleIds: [kHeaderRuleId] });
+  });
+
+  it('holds the transport to its own token at every exit', async () => {
+    // The transport takes the rule down itself at three points — handshake
+    // done, far end gone, close() — and shares rule id 1 with every other
+    // session. Untokenised, a socket that outlives its session removes
+    // whichever rule is installed by the time it notices.
+    const updateDynamicRules = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('chrome', { ...globalThis.chrome, declarativeNetRequest: { updateDynamicRules } });
+
+    const stale = await installHeaderRule(kCredentials, { requestId: 'a', connectId: 'a' });
+    await installHeaderRule(kCredentials, { requestId: 'b', connectId: 'b' });
+    updateDynamicRules.mockClear();
+
+    const stalled = () => {
+      const socket = new FakeSocket();
+      const events: string[] = [];
+      const transport = openTransport({
+        callbacks: {
+          onResult: () => {},
+          onError: () => {},
+          onReady: () => events.push('ready'),
+          onClosed: () => events.push('closed'),
+        },
+        uid: 'test-uid',
+        headerRuleToken: stale,
+        connect: () => socket,
+      });
+      return { socket, events, transport };
+    };
+
+    // Each exit is reached on its own transport: the first one taken latches
+    // `closed` and the other two then return early for that reason instead.
+    const handshake = stalled();
+    handshake.socket.onopen?.call(null, {});
+    await vi.waitUntil(() => handshake.events.includes('ready'));
+
+    const dropped = stalled();
+    dropped.socket.onclose?.call(null, {});
+    await vi.waitUntil(() => dropped.events.includes('closed'));
+
+    stalled().transport.close();
+    await Promise.resolve();
+
+    expect(updateDynamicRules).not.toHaveBeenCalled();
   });
 });

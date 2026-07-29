@@ -139,6 +139,9 @@ export interface TransportOptions {
   callbacks: TransportCallbacks;
   uid: string;
   zhVariant?: ZhVariant;
+  /** The token from the install that put up this session's handshake rule, so
+   *  the removals below cannot take down a rule a newer session installed. */
+  headerRuleToken?: number;
   /** Injectable so a session can be driven without a real socket. */
   connect?: (url: string) => SocketLike;
 }
@@ -149,20 +152,33 @@ export interface Transport {
   close: () => void;
 }
 
+/** Counts installs. Every session shares rule id 1, so a removal issued on
+ *  behalf of an old attempt must prove that install is still the latest — or
+ *  it takes down the rule a newer session just put up for its handshake. */
+let installCount = 0;
+
+/** Returns a token identifying this install, for removeHeaderRule. */
 export async function installHeaderRule(
   credentials: VolcanoCredentials,
   ids: { requestId: string; connectId: string },
-): Promise<void> {
+): Promise<number> {
+  const token = ++installCount;
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: [kHeaderRuleId],
     addRules: [headerRule(credentials, ids)],
   });
+  return token;
 }
 
 /** Takes the rule down again. Dynamic rules persist across restarts, so a rule
  *  left installed is a standing offer of our credentials for every future
- *  handshake — the headers are only needed for the few milliseconds of one. */
-export async function removeHeaderRule(): Promise<void> {
+ *  handshake — the headers are only needed for the few milliseconds of one.
+ *
+ *  With a token, the removal happens only while that install is the latest:
+ *  an attempt abandoned mid-install resolves late, and by then the rule it
+ *  would remove can belong to the session that replaced it. */
+export async function removeHeaderRule(token?: number): Promise<void> {
+  if (token !== undefined && token !== installCount) return;
   try {
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [kHeaderRuleId] });
   }
@@ -220,7 +236,7 @@ export function openTransport(options: TransportOptions): Transport {
       // close() to remove the rule leaves it installed whenever the far end
       // closes first — `closed` is already set by then, so close() returns
       // early — and dynamic rules survive restarts.
-      void removeHeaderRule();
+      void removeHeaderRule(options.headerRuleToken);
       callbacks.onReady();
     })().catch((error: unknown) => {
       failed(error instanceof Error ? error : new Error(String(error)));
@@ -256,7 +272,7 @@ export function openTransport(options: TransportOptions): Transport {
     if (closed) return;
     closed = true;
     failed(new Error('closed'));
-    void removeHeaderRule();
+    void removeHeaderRule(options.headerRuleToken);
     callbacks.onClosed();
   };
 
@@ -267,7 +283,7 @@ export function openTransport(options: TransportOptions): Transport {
       closed = true;
       failed(new Error('closed'));
       socket.close();
-      void removeHeaderRule();
+      void removeHeaderRule(options.headerRuleToken);
     },
   };
 }

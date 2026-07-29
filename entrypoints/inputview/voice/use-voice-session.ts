@@ -14,7 +14,7 @@ import { pushLevel } from './panel-model';
 import { micPermission, watchMicPermission } from './permission';
 import type { AsrUtterance } from './protocol';
 import { kIdle, reduce, type VoiceEvent, type VoiceGate, type VoiceState } from './session';
-import { installHeaderRule, newSessionIds, openTransport, type Transport } from './transport';
+import { installHeaderRule, newSessionIds, openTransport, removeHeaderRule, type Transport } from './transport';
 
 /** Level samples kept for the meter — one per 200 ms batch, so ~5 s of history. */
 const kLevelHistory = 24;
@@ -117,6 +117,7 @@ export function useVoiceSession(options: VoiceSessionOptions) {
     dispatch({ type: 'open', gate });
     if (!gate.consent || (gate.permission !== 'granted' && gate.permission !== 'unknown')) return;
 
+    let rule: number | undefined;
     try {
       // Open the microphone BEFORE the socket. Building the connection takes a
       // TLS handshake plus a parameters frame, and audio that arrives during it
@@ -164,11 +165,16 @@ export function useVoiceSession(options: VoiceSessionOptions) {
       dispatch({ type: 'ready' });
 
       const ids = newSessionIds();
-      await installHeaderRule(credentials, ids);
-      if (!current$()) return;
+      rule = await installHeaderRule(credentials, ids);
+      if (!current$()) {
+        // Dynamic rules survive restarts; the token spares a successor's rule.
+        void removeHeaderRule(rule);
+        return;
+      }
 
       transport.current = openTransport({
         uid: optionsRef.current.uid,
+        headerRuleToken: rule,
         callbacks: {
           onReady: () => {
             if (!current$()) return;
@@ -226,6 +232,8 @@ export function useVoiceSession(options: VoiceSessionOptions) {
       });
     }
     catch (error) {
+      // A failure here leaves no transport for teardown to close the rule with.
+      if (rule !== undefined) void removeHeaderRule(rule);
       if (!current$()) return;
       teardown();
       // A prompt raised into an IME window is dismissed unseen, so this is not
