@@ -498,6 +498,12 @@
   "vk_voice_error_unknown": {
     "message": "语音输入出错了"
   },
+  "vk_voice_error_auth": {
+    "message": "语音服务拒绝了连接"
+  },
+  "vk_voice_error_auth_body": {
+    "message": "请在设置页检查 API Key。"
+  },
   "vk_voice_error_body": {
     "message": "可以先用键盘继续输入。"
   },

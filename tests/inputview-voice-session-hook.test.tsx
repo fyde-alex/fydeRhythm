@@ -307,7 +307,10 @@ describe('transport failure recovery', () => {
     const actualTransport = await vi.importActual<{ openTransport: typeof openTransport }>(
       '../entrypoints/inputview/voice/transport',
     );
-    vi.mocked(openTransport).mockImplementation(actualTransport.openTransport);
+    // Pin the handshake probe to "no network": these sockets die before they
+    // open, and the default probe would fetch the real endpoint host.
+    vi.mocked(openTransport).mockImplementation(options =>
+      actualTransport.openTransport({ ...options, probeReachability: () => Promise.resolve(false) }));
     const originalWebSocket = globalThis.WebSocket;
     vi.stubGlobal('WebSocket', ClosingSocket);
     try {
@@ -323,8 +326,8 @@ describe('transport failure recovery', () => {
       // failure delivered through WebSocket.onerror must surface instead of
       // starting a third invisible recording attempt.
       act(() => { sockets[1]?.onerror?.call(null, {}); });
+      await waitFor(() => expect(result.current.state).toEqual({ kind: 'error', reason: 'network' }));
       expect(sockets).toHaveLength(2);
-      expect(result.current.state).toEqual({ kind: 'error', reason: 'network' });
     }
     finally {
       vi.stubGlobal('WebSocket', originalWebSocket);
@@ -413,6 +416,18 @@ describe('transport failure recovery', () => {
 
     expect(onCommit).not.toHaveBeenCalled();
     expect(result.current.state).toMatchObject({ kind: 'listening', pending: '' });
+  });
+
+  it('does not retry a rejected key', async () => {
+    // The second handshake fails identically; the fix lives on the options
+    // page, and the silent retry would only double the wait before saying so.
+    const { result } = setup();
+    await settled(() => { result.current.open(); });
+
+    act(() => { transportCallbacks.onError('auth', 'websocket error'); });
+
+    expect(openTransport).toHaveBeenCalledOnce();
+    expect(result.current.state).toEqual({ kind: 'error', reason: 'auth' });
   });
 
   it('allows a manual retry after repeated failure and ignores the dead sockets afterward', async () => {

@@ -498,6 +498,12 @@
   "vk_voice_error_unknown": {
     "message": "語音輸入發生錯誤"
   },
+  "vk_voice_error_auth": {
+    "message": "語音服務拒絕了連線"
+  },
+  "vk_voice_error_auth_body": {
+    "message": "請在設定頁檢查 API Key。"
+  },
   "vk_voice_error_body": {
     "message": "可以先用鍵盤繼續輸入。"
   },

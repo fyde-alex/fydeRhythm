@@ -112,6 +112,19 @@ export function errorReasonFor(code: number): VoiceErrorReason {
   return 'server';
 }
 
+/** True when the endpoint host answers HTTPS at all — the one observable a
+ *  browser gets for telling "this socket was refused" from "no network",
+ *  since the WebSocket handshake status is hidden from page JS. */
+export async function httpsReachable(): Promise<boolean> {
+  try {
+    await fetch(`https://${kEndpointHost}/`, { method: 'HEAD', mode: 'no-cors', signal: AbortSignal.timeout(4000) });
+    return true;
+  }
+  catch {
+    return false;
+  }
+}
+
 /** The slice of WebSocket this module uses, so a session can be driven without
  *  a real socket. */
 export interface SocketLike {
@@ -144,6 +157,8 @@ export interface TransportOptions {
   connect?: (url: string) => SocketLike;
   /** Test seam for black-holed handshakes. Zero disables the deadline. */
   handshakeTimeoutMs?: number;
+  /** Consulted only when the handshake dies, to split 'auth' from 'network'. */
+  probeReachability?: () => Promise<boolean>;
 }
 
 export interface Transport {
@@ -253,6 +268,9 @@ export function openTransport(options: TransportOptions): Transport {
   socket.binaryType = 'arraybuffer';
 
   let closed = false;
+  // Authentication lives entirely in the handshake, so this bit is what
+  // decides whether a failure may still be the key's fault.
+  let handshakeDone = false;
   // Every frame is gzipped, so a result is decoded asynchronously and the close
   // event can win the race — measured: a `message` immediately followed by a
   // `close` loses the result whenever the inflate needs a task turn, which under
@@ -300,8 +318,7 @@ export function openTransport(options: TransportOptions): Transport {
     callbacks.onClosed();
   };
 
-  const failSocket = (reason: VoiceErrorReason, detail: string) => {
-    if (closed) return;
+  const teardownFailed = (detail: string) => {
     closed = true;
     // A failure is our own teardown: a result decoded after it belongs to a
     // session the caller has already been told is over.
@@ -312,9 +329,26 @@ export function openTransport(options: TransportOptions): Transport {
     try {
       socket.close();
     }
-    catch { /* already unusable; the callback below is the terminal signal */ }
+    catch { /* already unusable; the error callback is the terminal signal */ }
     releaseHeaderRule();
+  };
+  const failSocket = (reason: VoiceErrorReason, detail: string) => {
+    if (closed) return;
+    teardownFailed(detail);
     callbacks.onError(reason, detail);
+  };
+  // A death before the handshake finishes is the one place a rejected key can
+  // hide: the handshake status is invisible to page JS, so a refusal and a
+  // dead network raise the same event. The host answering HTTPS while refusing
+  // this socket means the refusal was aimed at the credentials. Teardown is
+  // immediate; only the verdict waits on the probe.
+  const failHandshake = (detail: string) => {
+    if (closed) return;
+    teardownFailed(detail);
+    const probe = options.probeReachability ?? httpsReachable;
+    void probe()
+      .catch(() => false)
+      .then(up => callbacks.onError(up ? 'auth' : 'network', detail));
   };
 
   const write = (make: () => Promise<Uint8Array>): Promise<void> => {
@@ -348,6 +382,7 @@ export function openTransport(options: TransportOptions): Transport {
 
   socket.onopen = () => {
     if (closed) return;
+    handshakeDone = true;
     clearHandshakeTimer();
     // The headers were needed for the handshake, which is now over. Release
     // before async frame encoding so Options is never serialised behind it.
@@ -398,11 +433,21 @@ export function openTransport(options: TransportOptions): Transport {
   socket.onerror = () => {
     // Unblocks anything waiting on the handshake; the write itself then no-ops
     // because close() has set `closed`.
+    if (!handshakeDone) {
+      failHandshake('websocket error');
+      return;
+    }
     failSocket('network', 'websocket error');
   };
 
   socket.onclose = () => {
     if (closed) return;
+    // A refusal surfaces as error-then-close; classifying the close too keeps
+    // the verdict the same if only the close event is delivered.
+    if (!handshakeDone) {
+      failHandshake('websocket closed during handshake');
+      return;
+    }
     closed = true;
     clearHandshakeTimer();
     failed(new Error('closed'));
@@ -417,6 +462,7 @@ export function openTransport(options: TransportOptions): Transport {
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? kHandshakeTimeoutMs;
   if (handshakeTimeoutMs > 0) {
     handshakeTimer = setTimeout(() => {
+      // Never probed into 'auth': a timeout is silence, not a refusal.
       failSocket('network', 'websocket handshake timeout');
     }, handshakeTimeoutMs);
   }

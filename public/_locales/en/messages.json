@@ -498,6 +498,12 @@
   "vk_voice_error_unknown": {
     "message": "Voice input failed"
   },
+  "vk_voice_error_auth": {
+    "message": "Voice service refused the connection"
+  },
+  "vk_voice_error_auth_body": {
+    "message": "Check your API key on the settings page."
+  },
   "vk_voice_error_body": {
     "message": "You can keep typing in the meantime."
   },

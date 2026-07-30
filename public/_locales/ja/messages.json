@@ -498,6 +498,12 @@
   "vk_voice_error_unknown": {
     "message": "音声入力に失敗しました"
   },
+  "vk_voice_error_auth": {
+    "message": "音声サービスが接続を拒否しました"
+  },
+  "vk_voice_error_auth_body": {
+    "message": "設定ページで API キーをご確認ください。"
+  },
   "vk_voice_error_body": {
     "message": "キーボードでの入力は続けられます。"
   },

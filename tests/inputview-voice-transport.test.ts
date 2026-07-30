@@ -58,7 +58,12 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function harness(headerRuleLease?: HeaderRuleLease, handshakeTimeoutMs = 0) {
+function harness(
+  headerRuleLease?: HeaderRuleLease,
+  handshakeTimeoutMs = 0,
+  // Every test drives its own probe: the default would fetch the real host.
+  probeReachability: () => Promise<boolean> = () => Promise.resolve(false),
+) {
   const socket = new FakeSocket();
   const events: string[] = [];
   const callbacks: TransportCallbacks = {
@@ -73,6 +78,7 @@ function harness(headerRuleLease?: HeaderRuleLease, handshakeTimeoutMs = 0) {
     headerRuleLease,
     connect: () => socket,
     handshakeTimeoutMs,
+    probeReachability,
   });
   return { socket, events, transport };
 }
@@ -178,7 +184,9 @@ describe('voice transport', () => {
     vi.useFakeTimers();
     try {
       const release = vi.fn();
-      const { socket, events, transport } = harness({ release }, 1000);
+      // A timeout is silence, not a refusal — it must never be probed into 'auth'.
+      const probe = vi.fn(() => Promise.resolve(true));
+      const { socket, events, transport } = harness({ release }, 1000, probe);
       const queuedWrite = transport.sendAudio(new Int16Array(160));
 
       await vi.advanceTimersByTimeAsync(999);
@@ -195,6 +203,7 @@ describe('voice transport', () => {
       await Promise.resolve();
       expect(socket.sent).toHaveLength(0);
       expect(events).toEqual(['error:network:websocket handshake timeout']);
+      expect(probe).not.toHaveBeenCalled();
     }
     finally {
       vi.useRealTimers();
@@ -303,11 +312,50 @@ describe('voice transport', () => {
     expect(events.some(e => e.startsWith('result'))).toBe(false);
   });
 
-  it('reports a socket error as a network problem', () => {
-    const { socket, events } = harness();
+  it('calls a refused handshake an auth problem when the host answers HTTPS', async () => {
+    // A rejected key and a dead network raise the same error event — the
+    // handshake status is invisible to page JS, and the probe is the only
+    // signal that tells them apart.
+    const { socket, events } = harness(undefined, 0, () => Promise.resolve(true));
     socket.onerror?.call(null, {});
+    expect(socket.closed).toBe(true);
+    await vi.waitUntil(() => events.length > 0);
+    expect(events).toEqual(['error:auth:websocket error']);
+  });
+
+  it('calls a refused handshake a network problem when nothing answers', async () => {
+    const { socket, events } = harness(undefined, 0, () => Promise.resolve(false));
+    socket.onerror?.call(null, {});
+    await vi.waitUntil(() => events.length > 0);
     expect(events).toEqual(['error:network:websocket error']);
     expect(socket.closed).toBe(true);
+  });
+
+  it('classifies a pre-open close the same way as a pre-open error', async () => {
+    const { socket, events } = harness(undefined, 0, () => Promise.resolve(true));
+    socket.onclose?.call(null, {});
+    await vi.waitUntil(() => events.length > 0);
+    expect(events).toEqual(['error:auth:websocket closed during handshake']);
+  });
+
+  it('treats a probe that itself fails as no network', async () => {
+    const { socket, events } = harness(undefined, 0, () => Promise.reject(new Error('probe died')));
+    socket.onerror?.call(null, {});
+    await vi.waitUntil(() => events.length > 0);
+    expect(events).toEqual(['error:network:websocket error']);
+  });
+
+  it('keeps a post-open failure a network problem without consulting the probe', async () => {
+    // The handshake had already authenticated, so a later death is never the
+    // key's fault — probing it could misname a mid-session drop.
+    const probe = vi.fn(() => Promise.resolve(true));
+    const { socket, events } = harness(undefined, 0, probe);
+    socket.onopen?.call(null, {});
+    await vi.waitUntil(() => events.includes('ready'));
+
+    socket.onerror?.call(null, {});
+    expect(events).toEqual(['ready', 'error:network:websocket error']);
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it('turns a synchronous send failure into one terminal network error', async () => {
@@ -396,10 +444,13 @@ describe('voice transport', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('reports a close that came from the far end', () => {
+  it('reports a close that came from the far end', async () => {
     const { socket, events } = harness();
+    socket.onopen?.call(null, {});
+    await vi.waitUntil(() => events.includes('ready'));
+
     socket.onclose?.call(null, {});
-    expect(events).toEqual(['closed']);
+    expect(events).toEqual(['ready', 'closed']);
   });
 
   it('still delivers a final result whose decode the close overtook', async () => {

@@ -14,8 +14,8 @@ import { decodeServerMessage, encodeAudioPacket, encodeFullClientRequest, isServ
 import {
   acquireHeaderRule,
   buildSessionParams,
+  httpsReachable,
   kEndpoint,
-  kEndpointHost,
   newSessionIds,
   type SocketLike,
   type VolcanoCredentials,
@@ -37,16 +37,6 @@ export interface VerifyOptions {
   /** True when the endpoint host answers HTTPS at all. */
   probeReachability?: () => Promise<boolean>;
   timeoutMs?: number;
-}
-
-async function httpsReachable(): Promise<boolean> {
-  try {
-    await fetch(`https://${kEndpointHost}/`, { method: 'HEAD', mode: 'no-cors', signal: AbortSignal.timeout(4000) });
-    return true;
-  }
-  catch {
-    return false;
-  }
 }
 
 export async function verifyCredentials(

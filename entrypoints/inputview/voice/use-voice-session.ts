@@ -190,8 +190,10 @@ export function useVoiceSession(options: VoiceSessionOptions) {
         teardown();
         // Retrying is only safe before anything has been inserted. Once text
         // is in the user's document a fresh session would start its cursor at
-        // zero and commit the same sentences again.
-        if (retryablePhase && committed.current === 0 && retried.current === 0) {
+        // zero and commit the same sentences again. A rejected key is never
+        // retried: the second handshake fails identically, and the fix lives
+        // on the options page.
+        if (reason !== 'auth' && retryablePhase && committed.current === 0 && retried.current === 0) {
           retried.current = 1;
           void start();
           return;

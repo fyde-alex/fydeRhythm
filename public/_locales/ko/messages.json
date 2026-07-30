@@ -498,6 +498,12 @@
   "vk_voice_error_unknown": {
     "message": "음성 입력에 실패했습니다"
   },
+  "vk_voice_error_auth": {
+    "message": "음성 서비스가 연결을 거부했습니다"
+  },
+  "vk_voice_error_auth_body": {
+    "message": "설정 페이지에서 API 키를 확인해 주세요."
+  },
   "vk_voice_error_body": {
     "message": "그동안 키보드로 계속 입력할 수 있습니다."
   },
