@@ -421,9 +421,9 @@ export default function App() {
     setPanel('clipboard');
   };
 
-  // Voice input is offered only when the build carries credentials, the script
-  // is one the streaming endpoint can transcribe, and the focused field is not
-  // a password box. See voice/availability.ts for why each clause hides the
+  // Voice input is offered only when a key is stored, the active schema is one
+  // the streaming endpoint can transcribe, and the focused field is not a
+  // password box. See voice/availability.ts for why each clause hides the
   // button rather than showing one that fails when pressed.
   // Mock only: ?voice=<state> renders the panel without a live session, which
   // is how the layout audit reaches selectors that otherwise exist only while a
@@ -443,7 +443,7 @@ export default function App() {
   const voiceOffered = devVoice !== null || (reported && voiceAvailable({
     configured: voiceConfigured,
     enabled: voiceSettings.enabled,
-    script: vk.script,
+    schemaId: vk.schemaId,
     passwordField: vk.passwordField,
   }));
 
