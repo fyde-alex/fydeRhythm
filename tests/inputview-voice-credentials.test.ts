@@ -45,6 +45,17 @@ describe('reading the key', () => {
     expect(credentials.readCredentials()).toBeNull();
   });
 
+  it('answers null for a stored key that is only whitespace', async () => {
+    // writeStoredKey removes the entry instead of storing an empty key, so this
+    // guards the value arriving any other way — a hand-edited storage entry, or
+    // a future writer. Without it an empty key reads as configured, and the
+    // keyboard offers a microphone whose handshake cannot succeed.
+    stubLocalStorage({ apiKey: '   ' });
+    const credentials = await load();
+    await credentials.hydrateCredentials();
+    expect(credentials.readCredentials()).toBeNull();
+  });
+
   it('survives a dev tab with no chrome at all', async () => {
     const credentials = await load();
     await credentials.hydrateCredentials();
