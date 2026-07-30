@@ -46,8 +46,12 @@ function fakeSocket(): SocketLike {
 async function begin(options: { probeReachability?: () => Promise<boolean>; timeoutMs?: number } = {}) {
   const socket = fakeSocket();
   const promise = verifyCredentials(kCredentials, { connect: () => socket, ...options });
-  await Promise.resolve();
-  await Promise.resolve();
+  // The lease first waits for its extension-wide lock and DNR installation.
+  // Drain those continuations before driving the socket.
+  for (let turn = 0; turn < 8 && socket.onopen === null; turn++) {
+    await Promise.resolve();
+  }
+  expect(socket.onopen).not.toBeNull();
   return { socket, promise };
 }
 
@@ -76,17 +80,26 @@ describe('verifying a key against the live endpoint', () => {
     await expect(promise).resolves.toBe('valid');
   });
 
-  it('reads a client-class error as an account that cannot use the service', async () => {
+  it('reads any decoded client-class error as proof the key authenticated', async () => {
+    // The exact probe may evolve independently of the credential contract.
+    // Receiving this decoded frame proves the authenticated handshake passed.
     const { socket, promise } = await begin();
     socket.onopen?.call(null, {});
     socket.onmessage?.call(null, { data: errorFrame(kErrorCode.invalidParams) });
-    await expect(promise).resolves.toBe('invalid');
+    await expect(promise).resolves.toBe('valid');
   });
 
   it('does not blame the key for a server fault', async () => {
     const { socket, promise } = await begin();
     socket.onopen?.call(null, {});
     socket.onmessage?.call(null, { data: errorFrame(kErrorCode.serverBusy) });
+    await expect(promise).resolves.toBe('unreachable');
+  });
+
+  it('does not treat an undecodable frame as proof of a valid key', async () => {
+    const { socket, promise } = await begin();
+    socket.onopen?.call(null, {});
+    socket.onmessage?.call(null, { data: new Uint8Array([0xff, 0x00]).buffer });
     await expect(promise).resolves.toBe('unreachable');
   });
 
@@ -109,6 +122,20 @@ describe('verifying a key against the live endpoint', () => {
     socket.onclose?.call(null, {});
     await expect(promise).resolves.toBe('unreachable');
     expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('releases the header lease at open without waiting for the verdict frame', async () => {
+    const updateDynamicRules = chrome.declarativeNetRequest.updateDynamicRules as ReturnType<typeof vi.fn>;
+    const { socket, promise } = await begin();
+
+    socket.onopen?.call(null, {});
+    await vi.waitUntil(() => updateDynamicRules.mock.calls.some(
+      ([change]) => change.removeRuleIds?.[0] === 1,
+    ));
+    expect(socket.close).not.toHaveBeenCalled();
+
+    socket.onmessage?.call(null, { data: await resultFrame() });
+    await expect(promise).resolves.toBe('valid');
   });
 
   it('times out to a network verdict rather than hanging', async () => {

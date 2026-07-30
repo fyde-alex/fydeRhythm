@@ -6,17 +6,17 @@
 // status, and an HTTPS reachability probe separates "bad key" from "no
 // network". A session that opens answers with a first frame, which is decoded
 // rather than trusted: 45000002 (empty audio) is the expected reply to this
-// probe and proves key and plan alike; other client-class errors mean the
-// account cannot use the service; server faults are not the key's fault.
+// probe and proves key and plan alike. Any other decoded client response also
+// proves that the authenticated handshake succeeded; server faults are not the
+// key's fault.
 
 import { decodeServerMessage, encodeAudioPacket, encodeFullClientRequest, isServerFault, kErrorCode, type ServerMessage } from './protocol';
 import {
+  acquireHeaderRule,
   buildSessionParams,
-  installHeaderRule,
   kEndpoint,
   kEndpointHost,
   newSessionIds,
-  removeHeaderRule,
   type SocketLike,
   type VolcanoCredentials,
 } from './transport';
@@ -25,9 +25,11 @@ export type KeyVerdict = 'valid' | 'invalid' | 'unreachable';
 
 function verdictOf(message: ServerMessage): KeyVerdict {
   if (message.kind === 'result') return 'valid';
-  if (message.code === kErrorCode.emptyAudio) return 'valid';
   if (message.code === kErrorCode.serverBusy || isServerFault(message.code)) return 'unreachable';
-  return 'invalid';
+  // A decoded client-class response can only arrive after the server accepted
+  // the authenticated WebSocket handshake. The empty-audio code is expected,
+  // but invalid probe parameters prove the key just as strongly.
+  return 'valid';
 }
 
 export interface VerifyOptions {
@@ -53,7 +55,7 @@ export async function verifyCredentials(
 ): Promise<KeyVerdict> {
   const connect = options.connect ?? ((url: string) => new WebSocket(url) as unknown as SocketLike);
   const reachable = options.probeReachability ?? httpsReachable;
-  const token = await installHeaderRule(credentials, newSessionIds());
+  const rule = await acquireHeaderRule(credentials, newSessionIds());
   try {
     return await new Promise<KeyVerdict>((resolve) => {
       const socket = connect(kEndpoint);
@@ -74,6 +76,10 @@ export async function verifyCredentials(
 
       socket.onopen = () => {
         opened = true;
+        // DNR headers are consumed by the handshake. Do not keep live
+        // dictation waiting while this verifier sends its probe and decodes the
+        // reply; release is idempotent, so finally remains the safety net.
+        rule.release();
         void (async () => {
           socket.send(await encodeFullClientRequest(buildSessionParams('verify')));
           socket.send(await encodeAudioPacket(new Int16Array(0), true));
@@ -91,6 +97,9 @@ export async function verifyCredentials(
       const rejected = () => {
         // A close chasing the final frame must not outrun its decode.
         if (settled || frameArrived) return;
+        // This handshake attempt is over even if the reachability probe below
+        // still needs time. Its header rule cannot help it any longer.
+        rule.release();
         // Died after opening: the handshake had already authenticated, so this
         // is the connection failing, not the key.
         if (opened) {
@@ -104,6 +113,6 @@ export async function verifyCredentials(
     });
   }
   finally {
-    void removeHeaderRule(token);
+    rule.release();
   }
 }
