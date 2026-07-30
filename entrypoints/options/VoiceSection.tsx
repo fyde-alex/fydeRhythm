@@ -3,7 +3,7 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { $$ } from '@/lib/utils';
 
@@ -45,6 +45,9 @@ export function VoiceSection({ enabled, onChange }: {
   const [key, setKey] = useState<{ present: boolean; tail: string } | null>(null);
   const [draft, setDraft] = useState('');
   const [verdict, setVerdict] = useState<KeyVerdict | 'checking' | null>(null);
+  // Verification is async and removing one key can be followed immediately by
+  // saving another. Only the newest user action may publish a verdict.
+  const verificationRequest = useRef(0);
 
   useEffect(() => {
     void readStoredKey().then((value) => {
@@ -57,16 +60,21 @@ export function VoiceSection({ enabled, onChange }: {
   const save = async () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
+    const requestId = ++verificationRequest.current;
     await writeStoredKey(trimmed);
+    if (requestId !== verificationRequest.current) return;
     setKey({ present: true, tail: trimmed.slice(-4) });
     setDraft('');
     // Saving is never blocked on the check: a key entered offline still keeps.
     setVerdict('checking');
-    const result = await verifyCredentials({ apiKey: trimmed, resourceId: kDefaultResourceId });
-    setVerdict(previous => (previous === 'checking' ? result : previous));
+    const result = await verifyCredentials({ apiKey: trimmed, resourceId: kDefaultResourceId })
+      .catch((): KeyVerdict => 'unreachable');
+    if (requestId === verificationRequest.current) setVerdict(result);
   };
   const removeKey = async () => {
+    const requestId = ++verificationRequest.current;
     await writeStoredKey('');
+    if (requestId !== verificationRequest.current) return;
     setKey({ present: false, tail: '' });
     setVerdict(null);
   };
